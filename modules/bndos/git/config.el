@@ -107,7 +107,6 @@ worktree against, or nil for `diff-review-default-base'.")
     "d" #'bndos-review-draft-delete
     "q" #'bndos-review-draft-quote
     "c" #'bndos-review-draft-comment
-    "m" #'bndos-review-outbox-comment
     "S" #'bndos-review-draft-summary
     "v" #'bndos-review-outbox-thread-changes
     "u" #'bndos-review-outbox-unexplained
@@ -115,8 +114,7 @@ worktree against, or nil for `diff-review-default-base'.")
   (dolist (map (list diff-review-mode-map diff-review-file-mode-map diff-review-view-mode-map
                      diff-review-thread-mode-map))
     (define-key map (kbd "C-c C-g") bndos-review-draft-map)
-    (define-key map (kbd "C-c C-r") #'bndos-review-send)
-    (define-key map (kbd "C-c C-v") #'bndos-review-outbox-thread-changes)))
+    (define-key map (kbd "C-c C-r") #'bndos-review-send)))
 
 (map! :after magit
       :map magit-status-mode-map

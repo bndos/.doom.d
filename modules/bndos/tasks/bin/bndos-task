@@ -79,7 +79,8 @@ its diff shows (GitHub takes no other): lines lists them, per file.
 --quote ID puts a message of the threads or the conversation (its id, from
 threads) above the body, quoted.  threads lists the unresolved threads
 (or --all) and the conversation, each message with its id.  edit and
-delete change only agents' drafts that are still drafts.  The pull request
+delete change drafts that are still drafts (not being sent); editing sets
+the author back to the agent so the user re-reads it.  The pull request
 is the current branch's, or --pr.  Nothing is posted to GitHub from here.
 
 A reply or a comment may link the changes that answer it, for the user to review: hunks
@@ -1170,8 +1171,9 @@ def read_body(args):
 
 
 def hold_agent_draft(store, draft_id):
-    """Take an agent's draft out of reach of a send while it is changed: the
-    held file and the draft, or a Failure."""
+    """Take a draft out of reach of a send while it is changed: the held file
+    and the draft, or a Failure.  Any draft in drafts/ can be changed, whether
+    the agent wrote it or the user edited it since."""
     path = os.path.join(store, "drafts", f"{draft_id}.json")
     held = os.path.join(store, "drafts", f".{draft_id}.held-{os.getpid()}")
     try:
@@ -1180,9 +1182,6 @@ def hold_agent_draft(store, draft_id):
         raise Failure(f"no draft {draft_id} to change: sent, being sent, deleted or being changed")
     with open(held, encoding="utf-8") as f:
         draft = json.load(f)
-    if not (draft.get("author") or "").startswith("agent:"):
-        move_no_replace(held, path)
-        raise Failure(f"draft {draft_id} is the user's: only agents' drafts change from here")
     return held, path, draft
 
 
@@ -1298,6 +1297,10 @@ def cmd_drafts(args):
             draft["changes"] = changes
         elif args.unlink:
             draft.pop("changes", None)
+        # An agent editing a draft the user claimed takes it back: the
+        # "drafted by agent" warning fires again so the user re-reads it.
+        author = args.author if args.author.startswith("agent:") else f"agent:{args.author}"
+        draft["author"] = author
         draft["updated"] = now
         with open(held, "w", encoding="utf-8") as f:
             json.dump(draft, f, indent=1)
@@ -1568,11 +1571,13 @@ def main():
     d.add_argument("--author", default=os.environ.get("BNDOS_TASK_AGENT", "agent"),
                    help="the agent drafting (stored as agent:NAME)")
     drafts_args(d)
-    d = drafts_sub.add_parser("edit", help="change an agent's draft: its body, the changes it links")
+    d = drafts_sub.add_parser("edit", help="change a draft: its body, the changes it links")
     d.add_argument("id")
     body_args(d, required=False)
     changes_args(d)
     d.add_argument("--unlink", action="store_true", help="link no changes")
+    d.add_argument("--author", default=os.environ.get("BNDOS_TASK_AGENT", "agent"),
+                   help="the agent editing (the draft becomes theirs again)")
     drafts_args(d)
     d = drafts_sub.add_parser("delete", help="delete an agent's draft")
     d.add_argument("id")

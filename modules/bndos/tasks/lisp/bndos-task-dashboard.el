@@ -77,10 +77,28 @@
   (file-name-as-directory (file-name-directory (directory-file-name common-dir))))
 
 (defun bndos-task--current-repo ()
-  (when-let* ((root (or (and (fboundp 'projectile-project-root) (projectile-project-root))
-                        (locate-dominating-file default-directory ".git")))
-              (common (bndos-task--common-dir-sync root)))
-    (bndos-task--main-path common)))
+  (or (when-let* ((root (or (and (fboundp 'projectile-project-root) (projectile-project-root))
+                            (locate-dominating-file default-directory ".git")))
+                  (common (bndos-task--common-dir-sync root)))
+        (bndos-task--main-path common))
+      ;; Not in a repo: check if we're in or above a project folder (has
+      ;; .tasks), and pick the first git repo one level down.  No recursion.
+      (bndos-task--repo-from-project-folder default-directory)))
+
+(defun bndos-task--repo-from-project-folder (directory)
+  "If DIRECTORY or its parent is a project folder (.tasks), the first git
+repo among its immediate children."
+  (cl-flet ((try (dir)
+              (when (and dir (file-directory-p (expand-file-name ".tasks" dir)))
+                (cl-loop for child in (directory-files dir nil "\\`[^.]")
+                         for full = (expand-file-name child dir)
+                         when (and (file-directory-p full)
+                                   (or (file-directory-p (expand-file-name ".git" full))
+                                       (file-exists-p (expand-file-name ".git" full))))
+                         return (file-name-as-directory (file-truename full))))))
+    (let ((dir (file-truename (file-name-as-directory directory))))
+      (or (try dir)
+          (try (file-name-directory (directory-file-name dir)))))))
 
 (defun bndos-task-ensure-record (common-dir worktree branch)
   "Return the key of WORKTREE's task record, creating or updating it."
@@ -477,6 +495,9 @@ Each project's worktrees come from worktrunk (for their state) and
 (defvar bndos-task--problems nil "Projects whose worktrees couldn't be listed.")
 (defvar-local bndos-task--refreshing nil)
 
+(defvar-local bndos-task--filter-project nil
+  "When non-nil, a project path: the dashboard shows only this project.")
+
 (defvar-keymap bndos-task-dashboard-mode-map
   :parent magit-section-mode-map
   "RET"     #'bndos/task-dashboard-review
@@ -493,7 +514,8 @@ Each project's worktrees come from worktrunk (for their state) and
   "C-c C-r" #'bndos/task-dashboard-refresh
   "C-c C-a" #'bndos/task-adopt
   "C-c C-b" #'bndos/task-set-parent
-  "C-c C-p" #'bndos/task-add-project)
+  "C-c C-p" #'bndos/task-add-project
+  "P"       #'bndos/task-dashboard-toggle-filter)
 
 (define-derived-mode bndos-task-dashboard-mode magit-section-mode "Tasks"
   "Dashboard of tasks, as a tree of branches under their parents.
@@ -705,8 +727,14 @@ Live tasks make the tree; gone ones go in a folded section after it."
          (open-gone (mapcar (lambda (s) (oref s value))
                             (seq-remove (lambda (s) (oref s hidden)) (bndos-task--sections 'bndos-gone))))
          (live (seq-remove (lambda (row) (plist-get row :missing)) bndos-task--rows))
+         (all-rows (append live (bndos-task--shown-gone bndos-task--rows)))
+         (rows (if bndos-task--filter-project
+                   (seq-filter (lambda (row) (equal (bndos-task-get row :record :repo :main-path)
+                                                    bndos-task--filter-project))
+                               all-rows)
+                 all-rows))
          (groups (seq-group-by (lambda (row) (or (bndos-task-get row :record :repo :main-path) ""))
-                               (append live (bndos-task--shown-gone bndos-task--rows)))))
+                               rows)))
     (erase-buffer)
     (magit-insert-section (bndos-task-root)
       (if (null groups)
@@ -774,19 +802,37 @@ Live tasks make the tree; gone ones go in a folded section after it."
   (interactive)
   (bndos-task-dashboard-refresh))
 
+(defun bndos/task-dashboard-toggle-filter ()
+  "Toggle between showing only the current project and all projects."
+  (interactive)
+  (setq bndos-task--filter-project
+        (if bndos-task--filter-project nil
+          (or (when-let* ((section (magit-current-section)))
+                (while (and section (not (eq (oref section type) 'bndos-project)))
+                  (setq section (oref section parent)))
+                (and section (oref section value)))
+              (bndos-task--current-repo))))
+  (when bndos-task--rows (bndos-task--print))
+  (message (if bndos-task--filter-project
+               (format "Showing %s only (P: all projects)"
+                       (file-name-nondirectory (directory-file-name bndos-task--filter-project)))
+             "Showing all projects (P: filter to one)")))
+
 ;;;###autoload
 (defun bndos/task-dashboard ()
-  "Show the tasks in the known projects."
+  "Show the tasks in the known projects.
+When called from inside a project, show only that project's tasks."
   (interactive)
-  (when-let* ((repo (bndos-task--current-repo)))
-    (bndos-task-remember-project repo))
-  (let ((buffer (get-buffer-create bndos-task-dashboard-buffer)))
-    (with-current-buffer buffer
-      (unless (derived-mode-p 'bndos-task-dashboard-mode)
-        (bndos-task-dashboard-mode))
-      (when bndos-task--rows (bndos-task--print))
-      (bndos-task-dashboard-refresh))
-    (pop-to-buffer-same-window buffer)))
+  (let ((repo (bndos-task--current-repo)))
+    (when repo (bndos-task-remember-project repo))
+    (let ((buffer (get-buffer-create bndos-task-dashboard-buffer)))
+      (with-current-buffer buffer
+        (unless (derived-mode-p 'bndos-task-dashboard-mode)
+          (bndos-task-dashboard-mode))
+        (when repo (setq bndos-task--filter-project repo))
+        (when bndos-task--rows (bndos-task--print))
+        (bndos-task-dashboard-refresh))
+      (pop-to-buffer-same-window buffer))))
 
 (defun bndos-task--refresh-dashboard-buffer ()
   (when-let* ((buffer (get-buffer bndos-task-dashboard-buffer)))

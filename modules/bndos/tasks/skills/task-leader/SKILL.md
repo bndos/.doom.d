@@ -226,20 +226,35 @@ agent's draft edited is theirs) and picks those to send.
    send`, pointing it at `$bt drafts add`; or draft one yourself: write the
    reply to a file, then `$bt drafts add --repo <worktree> --thread ID
    --body-file FILE --author <you>`, or `--conversation` instead of
-   `--thread ID` for a comment on the pull request. GitHub has no replies
-   to the conversation's comments and reviews: answer one, often a whole
-   review in one comment, with a conversation comment that quotes each
-   point it answers (`> ` lines) above its answer; `--quote ID` (a
-   message's `id` from `drafts threads`) starts a draft quoting it.
-   A reply that says something changed links the changes: once the fix
-   is committed, `$bt drafts hunks --repo <worktree> --thread ID` lists the
-   hunks from the commit the thread was written on to HEAD, each with a
-   `ref`; add `--hunks REF...` to `drafts add` for those that answer it,
-   `--hunks-in PATH...` for all in files or folders, or `--hunks-matching
-   REGEXP...` for all whose lines match (a rename, say). One commit may
-   fix several threads; each reply links its own hunks, two replies may
-   link the same. Don't push: tell the user the branch needs pushing, as
+   `--thread ID` for a comment on the pull request.
+
+   **Conversation comments and reviews:** GitHub has no reply-to on the
+   conversation's comments and reviews.  Answer them with a conversation
+   comment that quotes each point it answers (`> ` lines) above the
+   answer.  `--quote ID` (any message's `id` from `drafts threads`,
+   including conversation comments and reviews) starts a draft quoting
+   it.  A reviewer's summary on the conversation is answered the same
+   way: `--conversation --quote <review-id> --body-file FILE`.
+
+   **Linking changes:** a reply that says something changed links those
+   changes so the user can check them against the code.  Once the fix
+   is committed, `$bt drafts hunks --repo <worktree> --thread ID` lists
+   the hunks from the commit the thread was written on to HEAD, each with
+   a `ref`; add `--hunks REF...` to `drafts add` for those that answer
+   it, `--hunks-in PATH...` for all in files or folders, or
+   `--hunks-matching REGEXP...` for all whose lines match (a rename,
+   say).  One commit may fix several threads; each reply links its own
+   hunks, two replies may link the same.  Hunks also work with
+   `--conversation`: `$bt drafts hunks --conversation` shows what changed
+   since the latest review; `$bt drafts add --conversation --hunks ...`
+   links them.  Don't push: tell the user the branch needs pushing, as
    Emacs won't send a reply whose changes GitHub doesn't have.
+
+   **Editing:** `drafts edit` and `drafts delete` change any draft still
+   waiting (not being sent).  When the user edits a draft in Emacs it
+   becomes theirs; an agent editing it back sets the author to the
+   agent's again, so the user re-reads it before sending.  This lets the
+   user correct a draft and then ask the agent to revise it further.
 3. Comments on the code go in a review: `$bt drafts lines --repo
    <worktree>` lists the lines of the pull request's diff GitHub takes
    comments on, as GitHub has the branch. `$bt drafts add --repo

@@ -5,11 +5,11 @@
 ;; What the user says on a pull request is a draft first: a reply in a
 ;; GitHub thread, a comment on its conversation, a comment on lines or a
 ;; file, or the summary of a review.  Written here (r on a thread, C-c C-g
-;; c on lines) or by an agent (`bndos-task drafts'), each is shown where it
-;; goes, a comment of the review like any other: edited, deleted or
-;; quoted at point.  C-c C-r sends those the user picks, after a
-;; confirmation: comments on lines and the summary as one GitHub review.
-;; An agent's draft the user edits is the user's.
+;; c on lines or the conversation) or by an agent (`bndos-task drafts'),
+;; each is shown where it goes, a comment of the review like any other:
+;; edited, deleted or quoted at point.  C-c C-r sends those the user picks,
+;; after a confirmation: comments on lines and the summary as one GitHub
+;; review.  An agent's draft the user edits is the user's.
 ;;
 ;; A draft is a file, its folder its state, under the repository's common
 ;; git directory, in review/github/OWNER/NAME/NUMBER/:
@@ -1005,26 +1005,28 @@ take it."
                        (let ((default-directory diff-review--root)) (bndos-review-outbox--blob head path)))))))
 
 (defun bndos-review-draft-comment (&optional file)
-  "Draft a comment on the region's lines, or the line at point, of the pull
-request's head, sent with your review; with FILE (a prefix argument), on
-the whole file."
+  "Draft a comment: on the region's lines or the line at point in a file of
+the pull request's head (sent with the review), on the whole file with FILE
+\(a prefix argument), or on the pull request's conversation when not in a
+file."
   (interactive "P")
-  (unless diff-review-file-mode (user-error "Not in a file under review"))
-  (let* ((review (diff-review--in-review (current-buffer)))
-         (store (or (bndos-review-outbox-store review) (user-error "No pull request fetched for this review")))
-         (path diff-review--file-path)
-         (lines (and (not file) (diff-review--region-lines))))
-    (unless (bndos-review-outbox--as-head-p review path)
-      (user-error "%s here isn't as the pull request's head has it: comment where it is (commit and push, or fetch)" path))
-    (let* ((target (bndos-review-outbox--line-target review path lines))
-           (body (bndos-review-outbox--read-body
-                  (format "%s (a draft, sent with your review)"
-                          (bndos-review-outbox--describe-target review (list :target target))))))
-      (deactivate-mark)
-      (bndos-review-outbox-create
-       store (list :pr (bndos-review-outbox--pr review) :target target :body body
-                   :author (with-current-buffer review (bndos-review-outbox--author))))
-      (message "Comment drafted: %s sends it with your review" (substitute-command-keys "\\[bndos-review-send]")))))
+  (if (not diff-review-file-mode)
+      (bndos-review-outbox-comment)
+    (let* ((review (diff-review--in-review (current-buffer)))
+           (store (or (bndos-review-outbox-store review) (user-error "No pull request fetched for this review")))
+           (path diff-review--file-path)
+           (lines (and (not file) (diff-review--region-lines))))
+      (unless (bndos-review-outbox--as-head-p review path)
+        (user-error "%s here isn't as the pull request's head has it: comment where it is (commit and push, or fetch)" path))
+      (let* ((target (bndos-review-outbox--line-target review path lines))
+             (body (bndos-review-outbox--read-body
+                    (format "%s (a draft, sent with your review)"
+                            (bndos-review-outbox--describe-target review (list :target target))))))
+        (deactivate-mark)
+        (bndos-review-outbox-create
+         store (list :pr (bndos-review-outbox--pr review) :target target :body body
+                     :author (with-current-buffer review (bndos-review-outbox--author))))
+        (message "Comment drafted: %s sends it with your review" (substitute-command-keys "\\[bndos-review-send]"))))))
 
 (defun bndos-review-draft-summary ()
   "Draft the summary of your review, or edit it."

@@ -929,9 +929,15 @@ answers the confirmation (default yes), a character for the kind of review."
       (should (equal (plist-get draft :body) "Drafted for you. Checked."))
       (should-not (string-prefix-p "agent:" (plist-get draft :author)))
       (should-not (string-match-p "drafted by" (bndos-test-asked review draft))))
-    ;; And no agent's to change any more.
-    (should-not (zerop (car (bndos-test-gh-cli wt "drafts" "edit" (plist-get (car (bndos-test-drafts review)) :id)
-                                               "--body" "x"))))))
+    ;; An agent can still edit it; editing takes it back to the agent's,
+    ;; so the user re-reads it before sending.
+    (let* ((id (plist-get (car (bndos-test-drafts review)) :id))
+           (edited (bndos-test-gh-cli wt "drafts" "edit" id "--body" "Revised.")))
+      (should (zerop (car edited)))
+      (let ((draft (car (bndos-test-drafts review))))
+        (should (equal (plist-get draft :body) "Revised."))
+        (should (string-prefix-p "agent:" (plist-get draft :author)))
+        (should (string-match-p "drafted by" (bndos-test-asked review draft)))))))
 
 ;;; Comments on lines and files, and the review they make
 
@@ -1116,14 +1122,14 @@ answers the confirmation (default yes), a character for the kind of review."
         (should (equal (plist-get (car (bndos-test-drafts review)) :body) "On it, done.")))
       (should-not (zerop (car (bndos-test-drafts-cli wt gh "add" "--thread" "NOPE" "--body" "x"))))
       (should-not (zerop (car (bndos-test-drafts-cli wt gh "add" "--conversation" "--body" "  "))))
+      ;; The user's draft: agents can edit and delete it too.
       (bndos-test-draft-reply review "mine")
       (let ((mine (seq-find (lambda (d) (equal (plist-get d :body) "mine")) (bndos-test-drafts review))))
-        (should-not (zerop (car (bndos-test-drafts-cli wt gh "edit" (plist-get mine :id) "--body" "x"))))
-        (should-not (zerop (car (bndos-test-drafts-cli wt gh "delete" (plist-get mine :id)))))
-        (should (equal (plist-get (seq-find (lambda (d) (equal (plist-get d :id) (plist-get mine :id)))
-                                            (bndos-test-drafts review))
-                                  :body)
-                       "mine")))
+        ;; Editing takes the author back to the agent's.
+        (should (zerop (car (bndos-test-drafts-cli wt gh "edit" (plist-get mine :id) "--body" "revised by agent"))))
+        (let ((edited (seq-find (lambda (d) (equal (plist-get d :id) (plist-get mine :id))) (bndos-test-drafts review))))
+          (should (equal (plist-get edited :body) "revised by agent"))
+          (should (string-prefix-p "agent:" (plist-get edited :author)))))
       (let ((theirs (seq-find (lambda (d) (string-prefix-p "agent:" (plist-get d :author))) (bndos-test-drafts review))))
         (should (zerop (car (bndos-test-drafts-cli wt gh "delete" (plist-get theirs :id))))))
       (should (= (length (plist-get (cdr (bndos-test-drafts-cli wt gh "list")) :drafts)) 1))
