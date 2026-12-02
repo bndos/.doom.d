@@ -285,5 +285,29 @@ PROPS are :session (its session id), :threads and the row's own keys."
                      bndos-task-agent--hydra)
             (should (stringp (bndos-task--state-label record)))))))))
 
+;;; A worktree and its main checkout are one project, not two
+
+(ert-deftest bndos-dash-a-worktree-and-its-repo-are-one-project ()
+  "A project folder with a main checkout and worktrees beside it shows
+as one project, not duplicated."
+  (bndos-test-with-store
+    (bndos-test-with-repo repo
+      ;; Make a project folder: repo in a subfolder, .tasks beside it.
+      (let* ((worktree (bndos-test-worktree repo "feat-a" "main"))
+             (common (bndos-test-git repo "rev-parse" "--path-format=absolute" "--git-common-dir"))
+             (main (file-name-as-directory (file-truename repo))))
+        ;; Remembering the worktree should resolve to the main checkout.
+        (bndos-task-remember-project worktree)
+        (should (member main (bndos-task-known-projects)))
+        (should (= 1 (seq-count (lambda (p) (equal p main)) (bndos-task-known-projects))))
+        ;; Remembering the main checkout doesn't add a second entry.
+        (bndos-task-remember-project main)
+        (should (= 1 (seq-count (lambda (p) (equal p main)) (bndos-task-known-projects))))
+        ;; bndos-task--current-repo from both places gives the same path.
+        (let ((default-directory repo))
+          (should (equal (bndos-task--current-repo) main)))
+        (let ((default-directory worktree))
+          (should (equal (bndos-task--current-repo) main)))))))
+
 (provide 'bndos-dashboard-tests)
 ;;; bndos-dashboard-tests.el ends here

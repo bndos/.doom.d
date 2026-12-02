@@ -324,5 +324,66 @@ Return (KEY . WORKTREE)."
       (bndos-test-git repo "config" "branch.old.bndos-limit" "[1, 2]")
       (should-not (plist-get (cdr (bndos-test-cli repo "status" "old")) :limit)))))
 
+;;; rename: branch names and worktree locations
+
+(ert-deftest bndos-cli-rename-a-stack-of-branches ()
+  "Rename a stack main → a → b to main → x → y: branches, worktrees,
+git config, Emacs records and review files follow."
+  (bndos-test-with-store
+    (bndos-test-with-repo repo
+      (let* ((folder (bndos-test-project-folder repo))
+             (common (bndos-test-git repo "rev-parse" "--path-format=absolute" "--git-common-dir"))
+             (wt-a (bndos-test-worktree repo "layer-a" "main"))
+             (wt-b (bndos-test-worktree repo "layer-b" "layer-a")))
+        ;; Set up: records, a brief, a review file.
+        (let ((key-a (bndos-task-ensure-record common wt-a "layer-a"))
+              (key-b (bndos-task-ensure-record common wt-b "layer-b")))
+          (bndos-test-write bndos-task-store-directory (concat "briefs/" key-a ".md") "Build A.\n")
+          (let ((review (make-hash-table :test #'equal)))
+            (puthash "root" (directory-file-name wt-a) review)
+            (bndos-test-write common "review/layer-a.json" (json-serialize review)))
+          ;; Dry run: nothing changes.
+          (let ((dry (bndos-test-cli repo "rename" "--dry-run" "layer-a:auth-flow" "layer-b:auth-tests")))
+            (should (eql (car dry) 0))
+            (should (equal (plist-get (cdr dry) :status) "planned"))
+            (should (file-directory-p wt-a))
+            (should (string-match-p "layer-a" (bndos-test-git repo "branch" "--list" "layer-a"))))
+          ;; Real rename.
+          (let ((out (bndos-test-cli repo "rename" "layer-a:auth-flow" "layer-b:auth-tests")))
+            (should (eql (car out) 0))
+            (should (equal (plist-get (cdr out) :status) "renamed")))
+          ;; Branches renamed.
+          (should (equal (bndos-test-git repo "branch" "--list" "layer-a") ""))
+          (should (string-match-p "auth-flow" (bndos-test-git repo "branch" "--list" "auth-flow")))
+          (should (string-match-p "auth-tests" (bndos-test-git repo "branch" "--list" "auth-tests")))
+          ;; Worktrees moved in the project folder.
+          (let ((new-a (expand-file-name "auth-flow/" folder))
+                (new-b (expand-file-name "auth-tests/" folder)))
+            (should (file-directory-p new-a))
+            (should (file-directory-p new-b))
+            ;; Git config: auth-tests's parent is now auth-flow.
+            (should (equal (bndos-test-git new-b "config" "branch.auth-tests.bndos-base") "auth-flow"))
+            ;; Emacs records updated.
+            (let* ((new-key-a (bndos-task-key common new-a))
+                   (record-a (bndos-task-store-load new-key-a)))
+              (should record-a)
+              (should (equal (plist-get record-a :branch) "auth-flow"))
+              ;; Brief followed.
+              (should (file-exists-p (expand-file-name (concat "briefs/" new-key-a ".md")
+                                                       bndos-task-store-directory))))
+            ;; Review file's root updated.
+            (let ((review (bndos-test-json-file (expand-file-name "review/layer-a.json" common))))
+              (should (string-match-p "auth-flow" (plist-get review :root))))))))))
+
+(ert-deftest bndos-cli-rename-refuses-a-nonexistent-or-conflicting-branch ()
+  (bndos-test-with-store
+    (bndos-test-with-repo repo
+      (bndos-test-worktree repo "feat" "main")
+      ;; No such branch.
+      (should (eql (car (bndos-test-cli repo "rename" "nope:new")) 1))
+      ;; Target already exists.
+      (bndos-test-worktree repo "taken" "main")
+      (should (eql (car (bndos-test-cli repo "rename" "feat:taken")) 1)))))
+
 (provide 'bndos-cli-tests)
 ;;; bndos-cli-tests.el ends here

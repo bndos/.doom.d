@@ -41,22 +41,32 @@
 (defun bndos-task--projects-file ()
   (file-name-concat bndos-task-store-directory "projects.json"))
 
+(defun bndos-task--resolve-main-path (dir)
+  "DIR's repository's main checkout, through its common git directory.
+Returns DIR unchanged when it isn't inside a git repository."
+  (let ((dir (file-name-as-directory (file-truename dir))))
+    (if-let* ((common (bndos-task--common-dir-sync dir)))
+        (bndos-task--main-path common)
+      dir)))
+
 (defun bndos-task-known-projects ()
-  "Repositories to list: configured, remembered and from task records."
+  "Repositories to list: configured, remembered and from task records.
+Every path is resolved to its main checkout, so a worktree and its
+repository are never listed as separate projects."
   (let ((remembered (when (file-exists-p (bndos-task--projects-file))
                       (ignore-errors (bndos-task-store-decode
                                       (with-temp-buffer (insert-file-contents (bndos-task--projects-file))
                                                         (buffer-string)))))))
     (seq-filter #'file-directory-p
                 (delete-dups
-                 (mapcar (lambda (dir) (file-name-as-directory (file-truename dir)))
+                 (mapcar #'bndos-task--resolve-main-path
                          (append bndos-task-projects remembered
                                  (delq nil (mapcar (lambda (r) (bndos-task-get r :repo :main-path))
                                                    (bndos-task-store-all)))))))))
 
 (defun bndos-task-remember-project (dir)
-  "Add repository DIR to the remembered projects."
-  (let* ((dir (file-name-as-directory (file-truename dir)))
+  "Add repository DIR (resolved to its main checkout) to the remembered projects."
+  (let* ((dir (bndos-task--resolve-main-path dir))
          (all (bndos-task-known-projects)))
     (unless (member dir all)
       (bndos-task-store--write-atomically (bndos-task--projects-file)
@@ -77,24 +87,27 @@
   (file-name-as-directory (file-name-directory (directory-file-name common-dir))))
 
 (defun bndos-task--current-repo ()
-  (or (when-let* ((root (or (and (fboundp 'projectile-project-root) (projectile-project-root))
-                            (locate-dominating-file default-directory ".git")))
-                  (common (bndos-task--common-dir-sync root)))
-        (bndos-task--main-path common))
-      ;; Not in a repo: check if we're in or above a project folder (has
-      ;; .tasks), and pick the first git repo one level down.  No recursion.
-      (bndos-task--repo-from-project-folder default-directory)))
+  "The main checkout of the repository at or near `default-directory'.
+Checks projectile, then .git, then whether the directory is a project
+folder (.tasks) or one level above it."
+  (when-let* ((root (or (and (fboundp 'projectile-project-root) (projectile-project-root))
+                        (locate-dominating-file default-directory ".git")
+                        ;; Not in a repo: check if we're in or above a project
+                        ;; folder (.tasks), and pick the main checkout inside it.
+                        (bndos-task--repo-from-project-folder default-directory)))
+              (common (bndos-task--common-dir-sync root)))
+    (bndos-task--main-path common)))
 
 (defun bndos-task--repo-from-project-folder (directory)
-  "If DIRECTORY or its parent is a project folder (.tasks), the first git
-repo among its immediate children."
+  "If DIRECTORY or its parent is a project folder (.tasks), its main
+checkout: the first child whose .git is a directory (not a worktree,
+whose .git is a file)."
   (cl-flet ((try (dir)
               (when (and dir (file-directory-p (expand-file-name ".tasks" dir)))
                 (cl-loop for child in (directory-files dir nil "\\`[^.]")
                          for full = (expand-file-name child dir)
                          when (and (file-directory-p full)
-                                   (or (file-directory-p (expand-file-name ".git" full))
-                                       (file-exists-p (expand-file-name ".git" full))))
+                                   (file-directory-p (expand-file-name ".git" full)))
                          return (file-name-as-directory (file-truename full))))))
     (let ((dir (file-truename (file-name-as-directory directory))))
       (or (try dir)

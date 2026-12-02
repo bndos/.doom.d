@@ -269,6 +269,27 @@ agent's draft edited is theirs) and picks those to send.
 5. Tell the user how many drafts are waiting: they send those they pick
    from the review (`C-c C-r`).
 
+## Renaming branches, only when asked
+
+When the user asks to rename branches (wrong names, a stack that needs
+better names before its PRs), `bndos-task rename` does it.  You never
+rename branches by hand.
+
+1. `$bt rename --repo . --dry-run OLD:NEW...`.  Name every branch in
+   the stack that changes, so parents are updated:
+   ```sh
+   $bt rename --repo . --dry-run feat-a:auth-flow feat-b:auth-tests
+   ```
+   A failure says what blocks it (a working agent, a name taken, a
+   locked worktree).  Report it and stop.
+2. Show the plan: which branches become what, where worktrees move.
+3. Wait for an explicit go, then run without `--dry-run`.
+4. Relay the `follow_up` items:
+   - Reopen in Emacs any file open from a renamed worktree.
+   - If a PR targets a renamed branch, update it on GitHub
+     (`gh pr edit N --base NEW` for stacked PRs whose base changed).
+   - Hydra sessions keep their old titles; not critical.
+
 ## 8. Teardown, only when asked
 
 When the user asks to clean up tasks whose pull requests are merged, for
