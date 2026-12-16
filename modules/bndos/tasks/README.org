@@ -57,6 +57,45 @@ In the earlier section, =w= restores an eligible checkout and =x= archives
 the task. =X= previews teardown from a live task row. Scindo requires
 merged PR evidence before removing a clean checkout and retains the branch.
 
+** Session actions
+
+Press =L= on a task or standalone session row to open *Session*. The menu
+offers stop, resume, restart, rename, edit note, archive, unarchive, move to
+Trash, restore, and purge. Stop and restart ask before cancelling a running
+turn. Moving to Trash and purging always ask. For a session bound to a task,
+Scindo requires you to confirm *Unbind from task* before moving it to Trash.
+
+From *Session*, press =A= for *Archived sessions* or =T= for *Trash*. Both
+views follow the daemon's keyed feed. =L L= returns to the active dashboard.
+Restoring a session that was archived before it was trashed returns it to
+*Archived sessions*. Unarchiving it leaves it stopped. Resume it from
+*Session* or send the session a prompt.
+
+Press =L b= to preview a bulk archive or move to Trash. Filter by project,
+days stopped, or legacy import status. The preview lists the exact sessions
+selected by the daemon. Press =a= to confirm those sessions. If the daemon
+reports that the selection changed, run the preview again.
+
+** Stack actions
+
+Press =K= on a task row to open *Stack*. Retarget, reorder, insert, remove
+layer, restack, switch branch, rename, split, and fold open a preview with
+the daemon's branch moves, checkout paths, and ordered Git commands. Use
+the up and down arrows in *Stack* to move the selected layer within its
+stack. If a layer has multiple children, choose the child to move past.
+
+Press =a= in the preview to confirm and apply. The buffer shows the request
+in progress and the daemon's applied or restored step counts when it
+responds. If a rebase conflicts, the result shows the files and provides
+links to each file and the worktree's Magit status. Stage resolutions and
+choose *Continue*, or choose *Hand to task agent*, wait for the agent
+to stage the resolution, and then continue. *Abort* asks for confirmation
+and restores the daemon's recorded Git changes.
+
+=K j= opens the project's latest operation, =K J= opens a journal by ID,
+and =K u= previews undo for the latest completed operation. Use =TAB= and
+=RET= to navigate and activate buttons in previews and journal buffers.
+
 The config commands edit Scindo =ConfigPatch= JSON. The daemon combines
 project defaults, task defaults, then explicit session overrides. Use a
 prefix argument with =bndos/task-start= to edit those overrides before

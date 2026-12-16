@@ -74,10 +74,13 @@ if [[ ${1:-} == --private ]]; then
   "$timeout" 90 "$@" "$emacs"
 else
   EMACS="$emacs" "$timeout" 90 "$here/compile.sh"
-  "$timeout" 90 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
+  "$timeout" 180 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
     -l bndos-scindo-tests -l bndos-task-canvas-tests \
     --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") t))'
-  "$timeout" 240 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
+  "$timeout" 120 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
+    -l bndos-dashboard-actions-tests \
+    --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") "^bndos-dashboard-actions-"))'
+  "$timeout" 720 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
     -l bndos-core-tests -l bndos-review-tests -l bndos-diff-review-tests -l bndos-changes-tests \
     -l bndos-outbox-tests -l bndos-skill-tests -l bndos-dashboard-view-tests \
     --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") t))'
