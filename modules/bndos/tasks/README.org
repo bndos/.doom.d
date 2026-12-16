@@ -43,6 +43,11 @@ cursor, folds, and view settings independently. Press =F= to show or hide
 gone tasks, =S= to reverse the branch order within stacks, and =g r= to
 refresh the current view. Scindo also streams live updates to each view.
 
+Pending questions and permissions appear at the top under /Needs your attention/.
+Click an answer or use =C-c C-f= and =C-c C-k= to move between controls, then
+press =RET= to activate one. Standalone sessions appear under their project
+when their working directory matches a registered checkout.
+
 On a task row, =RET= opens the review and =o= switches to its worktree.
 =v= opens agent-shell, and =!= answers the selected session's permission.
 In the gone section, =w= restores an
