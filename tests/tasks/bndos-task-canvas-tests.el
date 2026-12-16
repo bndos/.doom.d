@@ -2,6 +2,7 @@
 
 (require 'test-helper)
 (require 'bndos-task-dashboard)
+(require 'bndos-task-watch)
 (require 'bndos-task-canvas)
 
 (defun bndos-test-canvas-text (buffer text)
@@ -17,8 +18,7 @@
            (base (concat "/v1/sessions/" id))
            (main (concat base "/canvases/main"))
            (checks (concat base "/canvases/checks"))
-           (dashboard (generate-new-buffer " *canvas dashboard*"))
-           canvas shell)
+           project-dashboard all-dashboard canvas shell)
       (cl-labels
           ((ask (name)
              (plist-get (bndos-task-api-request
@@ -29,6 +29,9 @@
                         :question_id))
            (external-answer (question)
              (bndos-task-api-request "PUT" (concat base "/permissions/" question) '(:answer t)))
+           (session-heading (dashboard)
+             (with-current-buffer dashboard
+               (bndos-task--heading-position id 'bndos-task-session-id)))
            (press-answer ()
              (with-current-buffer canvas
                (goto-char (point-min))
@@ -49,13 +52,21 @@
                                                             :canvases)
                                                  :main))
                                  :component :content :text)))))
-              (with-current-buffer dashboard
-                (bndos-task-dashboard-mode)
-                (let ((inhibit-read-only t))
-                  (insert (propertize "Console session" 'bndos-task-session session)))
-                (goto-char (point-min))
+              (let ((default-directory repo))
+                (setq project-dashboard (bndos/task-dashboard)))
+              (setq all-dashboard (bndos/task-dashboard-all))
+              (should-not (eq project-dashboard all-dashboard))
+              (should (equal repo (buffer-local-value 'bndos-task--project project-dashboard)))
+              (should-not (buffer-local-value 'bndos-task--project all-dashboard))
+              (should (bndos-proc-wait (lambda () (and (session-heading project-dashboard)
+                                                      (session-heading all-dashboard))) 30))
+              (dolist (dashboard (list project-dashboard all-dashboard))
+                (switch-to-buffer dashboard)
+                (goto-char (session-heading dashboard))
                 (call-interactively (key-binding (kbd "c")))
-                (setq canvas (window-buffer (selected-window))))
+                (if canvas
+                    (should (eq canvas (current-buffer)))
+                  (setq canvas (current-buffer))))
               (should (bndos-proc-wait (lambda () (bndos-test-canvas-text canvas "CLI works"))))
               (let ((agent-shell-mcp-servers '(((name . "agent-ui"))))
                     (agent-ui-system-prompt t))
@@ -111,7 +122,8 @@
                        (lambda ()
                          (and (not (bndos-test-canvas-text canvas "Racing answer"))
                               (not (bndos-test-canvas-text canvas "Replaced live")))))))
-          (dolist (buffer (list canvas shell dashboard))
+          (bndos-task-watch-mode -1)
+          (dolist (buffer (list canvas shell project-dashboard all-dashboard))
             (when (buffer-live-p buffer) (kill-buffer buffer))))))))
 
 (ert-deftest bndos-scindo-canvas-answer-shapes ()

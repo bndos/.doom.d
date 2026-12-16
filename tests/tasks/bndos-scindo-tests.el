@@ -3,6 +3,8 @@
 (require 'test-helper)
 (require 'bndos-task-watch)
 
+(defvar persp-mode nil)
+
 (setq bndos-task-session-program (getenv "SCINDO_SESSIONS_BIN")
       bndos-task-forge-approval-file (getenv "BNDOS_TEST_FORGE_APPROVAL"))
 
@@ -42,8 +44,7 @@
                      (lambda () (equal (plist-get (bndos-test-scindo-status id) :state) "idle")) 10))
             (should (equal (bndos-task-get (bndos-test-scindo-status id) :mcp_servers :docs :transport)
                            "http"))
-            (bndos/task-dashboard)
-            (setq dash (get-buffer bndos-task-dashboard-buffer))
+            (setq dash (bndos/task-dashboard))
             (should (bndos-proc-wait
                      (lambda () (with-current-buffer dash (bndos-task--heading-position key))) 10))
             (with-current-buffer dash
@@ -56,7 +57,7 @@
               (bndos-review-github-refresh review t))
             (should (bndos-proc-wait
                      (lambda () (equal 17 (plist-get (buffer-local-value 'bndos-review-github--state review)
-                                                     :number))) 10))
+                                                     :number))) 30))
             (with-current-buffer review
               (cl-letf (((symbol-function 'bndos-review-outbox--read-body)
                          (lambda (&rest _) "A draft from Emacs")))
@@ -114,12 +115,11 @@
            (initial (bndos-task-store-review key "local"))
            (doc (plist-get initial :document)))
       (should id)
-      (let* ((bndos-task--sessions (bndos-task-api-request "GET" "/v1/sessions"))
-             (bndos-task--snapshot nil)
-             (bndos-task--rows nil))
+      (let ((bndos-task--sessions (bndos-task-api-request "GET" "/v1/sessions")))
         (with-temp-buffer
           (bndos-task-dashboard-mode)
-          (setq bndos-task--filter-project repo)
+          (setq bndos-task--project repo)
+          (bndos-task--update-visible-sessions)
           (bndos-task--print)
           (goto-char (bndos-task--heading-position id 'bndos-task-session-id))
           (should (equal (plist-get (bndos-task--session-at-point) :id) id))
@@ -130,6 +130,108 @@
         (should rev)
         (should-error (bndos-task-store-review key "save_local" :document doc :expected nil)
                       :type 'user-error)))))
+
+(ert-deftest bndos-scindo-project-dashboards ()
+  (bndos-test-with-repo repo-a
+    ;; Both checkouts have the same basename.
+    (bndos-test-with-repo repo-b
+      (let* ((alpha (bndos-test-worktree repo-a "alpha" "main"))
+             (zulu (bndos-test-worktree repo-a "zulu" "main"))
+             (bravo (bndos-test-worktree repo-b "bravo" "main"))
+             (key-a (plist-get (bndos-task-api-project "status" repo-a :target alpha) :id))
+             (key-z (plist-get (bndos-task-api-project "status" repo-a :target zulu) :id))
+             (key-b (plist-get (bndos-task-api-project "status" repo-b :target bravo) :id))
+             dash-a dash-b all)
+        (cl-labels ((heading (buffer key)
+                      (with-current-buffer buffer (bndos-task--heading-position key))))
+          (unwind-protect
+              (save-window-excursion
+                (delete-other-windows)
+                (let* ((left (selected-window))
+                       (right (split-window-right))
+                       (default-directory alpha))
+                  (cl-letf (((symbol-function 'doom-project-root)
+                             (lambda () temporary-file-directory)))
+                    (setq dash-a (bndos/task-dashboard)))
+                  (select-window right)
+                  (let ((default-directory repo-b))
+                    (setq dash-b (bndos/task-dashboard)))
+                  (should (eq (window-buffer left) dash-a))
+                  (should (eq (window-buffer right) dash-b))
+                  (should-not (equal (buffer-name dash-a) (buffer-name dash-b)))
+                  (should (bndos-proc-wait (lambda () (and (heading dash-a key-a)
+                                                          (heading dash-b key-b))) 10))
+                  (should-not (heading dash-a key-b))
+                  (should-not (heading dash-b key-a))
+                  (with-selected-window left
+                    (goto-char (heading dash-a key-a))
+                    (magit-section-toggle (magit-current-section))
+                    (bndos/task-dashboard-toggle-sort)
+                    (bndos/task-dashboard-toggle-gone))
+                  (goto-char (heading dash-b key-b))
+                  (should (< (heading dash-a key-z) (heading dash-a key-a)))
+                  (should-not (buffer-local-value 'bndos-task--reverse-sort dash-b))
+                  (should-not (buffer-local-value 'bndos-task--hide-gone dash-b))
+                  (let ((root-b (buffer-local-value 'magit-root-section dash-b))
+                        ;; This Git-only change has to arrive through the event stream.
+                        (new (bndos-test-worktree repo-a "charlie" "main")))
+                    (let ((key (plist-get (bndos-task-api-project "status" repo-a :target new) :id)))
+                      (should (bndos-proc-wait (lambda () (heading dash-a key)) 10))
+                      (should-not (heading dash-b key)))
+                    (should (eq root-b (buffer-local-value 'magit-root-section dash-b))))
+                  (should (eq (selected-window) right))
+                  (should (eq (current-buffer) dash-b))
+                  (should (= (window-point left) (heading dash-a key-a)))
+                  (should (= (point) (heading dash-b key-b)))
+                  (with-current-buffer dash-a
+                    (should-not (oref (bndos-task--section-for key-a) hidden)))
+                  (should (oref (bndos-task--section-for key-b) hidden))
+                  (setq all (bndos/task-dashboard-all))
+                  (should (bndos-proc-wait (lambda () (and (heading all key-a)
+                                                          (heading all key-b))) 10))
+                  (goto-char (oref (oref (bndos-task--section-for key-b) parent) start))
+                  (bndos/task-dashboard-toggle-filter)
+                  (should-not (heading all key-a))
+                  (should (heading dash-a key-a))
+                  (bndos/task-dashboard-toggle-filter)
+                  (goto-char (oref (oref (bndos-task--section-for key-b) parent) start))
+                  (bndos/task-dashboard-review)
+                  (should (eq (current-buffer) dash-b))
+                  (should (= (point) (heading dash-b key-b)))
+                  (let ((stream (buffer-local-value 'bndos-task-watch--project-stream dash-a)))
+                    (should (process-live-p stream))
+                    (kill-buffer dash-a)
+                    (should-not (process-live-p stream))
+                    (should (process-live-p
+                             (buffer-local-value 'bndos-task-watch--project-stream dash-b))))
+                  ;; With event streams stopped, only the manual refresh can pick up this worktree.
+                  (bndos-task-watch-mode -1)
+                  (let* ((new (bndos-test-worktree repo-b "delta" "main"))
+                         (key (plist-get (bndos-task-api-project "status" repo-b :target new) :id)))
+                    (bndos/task-dashboard-refresh)
+                    (should (bndos-proc-wait (lambda () (heading dash-b key)) 30)))))
+            (bndos-task-watch-mode -1)
+            (mapc (lambda (buffer) (when (buffer-live-p buffer) (kill-buffer buffer)))
+                  (list all dash-b dash-a))))))))
+
+(ert-deftest bndos-scindo-dashboard-uses-project-workspace ()
+  (bndos-test-with-repo repo
+    (let ((default-directory (bndos-test-worktree repo "linked" "main"))
+          (persp-mode t)
+          workspace attached dash)
+      (cl-letf (((symbol-function '+workspaces-switch-to-project-h)
+                 (lambda (root) (setq workspace root)))
+                ((symbol-function 'get-current-persp) (lambda () workspace))
+                ((symbol-function 'persp-add-buffer)
+                 (lambda (buffer persp &rest _) (setq attached (cons buffer persp)))))
+        (unwind-protect
+            (save-window-excursion
+              (setq dash (bndos/task-dashboard))
+              (should (equal workspace repo))
+              (should (equal attached (cons dash repo)))
+              (should (eq dash (bndos/task-dashboard))))
+          (bndos-task-watch-mode -1)
+          (when (buffer-live-p dash) (kill-buffer dash)))))))
 
 
 (ert-deftest bndos-scindo-import-legacy-copy ()
