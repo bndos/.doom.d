@@ -13,12 +13,13 @@
 
 (ert-deftest bndos-scindo-canvas-round-trip ()
   (bndos-test-with-repo repo
-    (let* ((session (bndos-task-api-request "POST" "/v1/sessions" (list :cwd repo :harness "canvas")))
+    (let* ((session (bndos-task-api-request
+                     "POST" "/v1/sessions" (list :cwd repo :harness "canvas" :title "Inspect deployment")))
            (id (plist-get session :id))
            (base (concat "/v1/sessions/" id))
            (main (concat base "/canvases/main"))
            (checks (concat base "/canvases/checks"))
-           project-dashboard all-dashboard canvas shell)
+           project-dashboard all-dashboard canvas task-canvas shell)
       (cl-labels
           ((ask (name)
              (plist-get (bndos-task-api-request
@@ -54,6 +55,42 @@
                                  :component :content :text)))))
               (let ((default-directory repo))
                 (setq project-dashboard (bndos/task-dashboard)))
+              (let* ((task (bndos-task-api-project "start" repo :target "docs/changes" :base "main"
+                                                  :prompt "Review the docs" :config '(:harness "stub")))
+                     (key (plist-get task :id))
+                     (task-session (plist-get task :session_id)))
+                (should task-session)
+                (should (bndos-proc-wait
+                         (lambda ()
+                           (with-current-buffer project-dashboard (bndos-task--heading-position key))) 30))
+                (goto-char (session-heading project-dashboard))
+                (call-interactively (key-binding (kbd "c")))
+                (should (eq project-dashboard (current-buffer)))
+                (let ((preview bndos-task-canvas--preview-window))
+                  (should (eq 'right (window-parameter preview 'window-side)))
+                  (setq canvas (window-buffer preview))
+                  (goto-char (bndos-task--heading-position key))
+                  (run-hooks 'post-command-hook)
+                  (should (bndos-proc-wait
+                           (lambda ()
+                             (equal task-session
+                                    (buffer-local-value 'bndos-task-canvas--session (window-buffer preview))))))
+                  (setq task-canvas (window-buffer preview))
+                  (should (equal "*canvas: repo/docs/changes*" (buffer-name task-canvas)))
+                  (should (bndos-proc-wait (lambda () (bndos-test-canvas-text task-canvas "No canvas yet."))))
+                  (should (bndos-test-canvas-text task-canvas "repo · stub"))
+                  (should (bndos-test-canvas-text task-canvas "Last active"))
+                  (with-selected-window preview
+                    (let (reviewed)
+                      (cl-letf (((symbol-function 'bndos-task-review-open)
+                                 (lambda (task-key &rest _) (setq reviewed task-key))))
+                        (call-interactively (key-binding (kbd "R"))))
+                      (should (equal key reviewed)))
+                    (call-interactively (key-binding (kbd "D")))
+                    (should (equal key (bndos-task--key-at-point))))))
+              ;; The preview can release a buffer that was only shown while following point.
+              (should-not (buffer-live-p canvas))
+              (setq canvas nil)
               (setq all-dashboard (bndos/task-dashboard-all))
               (should-not (eq project-dashboard all-dashboard))
               (should (equal repo (buffer-local-value 'bndos-task--project project-dashboard)))
@@ -64,10 +101,13 @@
                 (switch-to-buffer dashboard)
                 (goto-char (session-heading dashboard))
                 (call-interactively (key-binding (kbd "c")))
+                (should (eq dashboard (current-buffer)))
                 (if canvas
-                    (should (eq canvas (current-buffer)))
-                  (setq canvas (current-buffer))))
+                    (should (eq canvas (window-buffer bndos-task-canvas--preview-window)))
+                  (setq canvas (window-buffer bndos-task-canvas--preview-window))))
               (should (bndos-proc-wait (lambda () (bndos-test-canvas-text canvas "CLI works"))))
+              (should (equal "*canvas: Inspect deployment*" (buffer-name canvas)))
+              (should-not (bndos-test-canvas-text canvas "Overview"))
               (let ((agent-shell-mcp-servers '(((name . "agent-ui"))))
                     (agent-ui-system-prompt t))
                 (setq shell (bndos-task-agent-show id repo))
@@ -87,6 +127,8 @@
               (let ((question (ask "From Emacs")))
                 (should question)
                 (should (bndos-proc-wait (lambda () (bndos-test-canvas-text canvas "⏵ Answer"))))
+                (should (bndos-proc-wait (lambda () (and (bndos-test-canvas-text canvas "Overview")
+                                                        (bndos-test-canvas-text canvas "Checks")))))
                 (press-answer)
                 (should (bndos-proc-wait (lambda () (bndos-test-canvas-text canvas "Answered: false"))))
                 (should-not (bndos-test-canvas-text canvas "⏵ Answer"))
@@ -120,10 +162,11 @@
               (bndos-task-api-request "POST" main '(:op "remove" :id "peer"))
               (should (bndos-proc-wait
                        (lambda ()
-                         (and (not (bndos-test-canvas-text canvas "Racing answer"))
+                         (and (bndos-test-canvas-text canvas "No canvas yet.")
+                              (not (bndos-test-canvas-text canvas "Racing answer"))
                               (not (bndos-test-canvas-text canvas "Replaced live")))))))
           (bndos-task-watch-mode -1)
-          (dolist (buffer (list canvas shell project-dashboard all-dashboard))
+          (dolist (buffer (list canvas task-canvas shell project-dashboard all-dashboard))
             (when (buffer-live-p buffer) (kill-buffer buffer))))))))
 
 (ert-deftest bndos-scindo-canvas-answer-shapes ()
