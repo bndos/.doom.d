@@ -4,6 +4,7 @@
 (require 'subr-x)
 (require 'seq)
 (require 'bndos-task-api)
+(require 'bndos-task-dashboard-data)
 
 (defvar bndos-task-store--rows (make-hash-table :test #'equal)
   "Scindo task rows by ID, and local review locations for primary checkouts.")
@@ -11,8 +12,15 @@
 (defvar bndos-task-store-review-changed-hook nil
   "Functions called with a task ID after an out-of-buffer review write.")
 
-(defun bndos-task-store-row (key)
+(defun bndos-task-store-peek (key)
   (or (gethash key bndos-task-store--rows) (user-error "Unknown task %s" key)))
+
+(defun bndos-task-store-row (key)
+  (let ((row (bndos-task-store-peek key)))
+    (when (plist-get row :compact)
+      (setq row (bndos-task-api-request "GET" (bndos-task-dashboard-data-detail-path row)))
+      (bndos-task-store-remember row))
+    row))
 
 (defun bndos-task-store-remember (row)
   (puthash (plist-get row :id) row bndos-task-store--rows)
@@ -51,15 +59,15 @@
                                  "rev-parse" "--path-format=absolute" "--git-common-dir"))
         (file-name-as-directory (file-truename (string-trim (buffer-string))))))))
 
-(defun bndos-task-store-record (row)
-  "Build the fields used by the local review and dashboard from ROW."
+(defun bndos-task-store-record (row &optional dashboard)
+  "Build the local record for ROW. Skip Git lookup for a DASHBOARD row."
   (let* ((repo (file-name-as-directory (plist-get row :repo)))
-         (worktree (file-name-as-directory (plist-get row :worktree)))
-         (git-dir (bndos-task-store-common-dir repo)))
+         (worktree (when-let* ((path (plist-get row :worktree))) (file-name-as-directory path)))
+         (git-dir (unless dashboard (bndos-task-store-common-dir repo))))
     (list :key (plist-get row :id) :branch (plist-get row :branch) :scindo row
           :repo (list :main-path repo :common-dir git-dir
                       :project (file-name-nondirectory (directory-file-name repo)))
-          :worktree (list :path worktree :handle (file-name-nondirectory (directory-file-name worktree)))
+          :worktree (when worktree (list :path worktree :handle (file-name-nondirectory (directory-file-name worktree))))
           :base (list :ref (plist-get row :parent))
           :agent (list :provider (plist-get row :agent) :session-id (plist-get row :session_id)
                        :mode-actual (plist-get row :mode) :model-actual (plist-get row :model)
@@ -73,7 +81,8 @@
           :iterations (plist-get row :review_iterations))))
 
 (defun bndos-task-store-load (key)
-  (when-let* ((row (gethash key bndos-task-store--rows)))
+  (when-let* ((_ (gethash key bndos-task-store--rows))
+              (row (bndos-task-store-row key)))
     (let* ((record (bndos-task-store-record row))
            (review (bndos-task-store-review key "local"))
            (document (plist-get review :document)))

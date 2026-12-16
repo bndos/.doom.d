@@ -35,7 +35,7 @@
   (let* ((session bndos-task-canvas--info)
          (original bndos-task-canvas--task)
          (latest (when-let* ((key (plist-get original :id)))
-                   (ignore-error user-error (bndos-task-store-row key))))
+                   (ignore-error user-error (bndos-task-store-peek key))))
          (task (if (equal (plist-get latest :session_id) bndos-task-canvas--session)
                    latest original))
          (branch (and (plist-get task :branch) (bndos-task-view-line (plist-get task :branch))))
@@ -49,16 +49,15 @@
                     (when cwd (concat "Session in " (bndos-task-canvas--directory-label cwd)))
                     "Scindo session"))
          (name (format "*canvas: %s*" (if (and branch project) (concat project "/" branch) title)))
-         (info (bndos-task--session-display
-                session task (when (plist-get task :gone)
-                               (if (plist-get task :restore_eligible) "kept" "deleted"))))
-         (activity (plist-get info :activity))
+         (display (bndos-task--session-display
+                   session task (when (plist-get task :gone)
+                                  (if (plist-get task :restore_eligible) "kept" "deleted"))))
          (component
-          (list :id ".identity" :type "text" :title title
-                :text (format "%s · %s · %s · Last active %s\n[v] Agent shell   [R] Review   [D] Dashboard row"
-                              (or project "Standalone") (or (plist-get info :harness-name) "—")
-                              (car (plist-get info :chip))
-                              (or (bndos-task--view-time activity) "—")))))
+          (pcase-let ((`(,_ ,harness (,status . ,_) ,activity) display))
+            (list :id ".identity" :type "text" :title title
+                  :text (format "%s · %s · %s · Last active %s\n[v] Agent shell   [R] Review   [D] Dashboard row"
+                                (or project "Standalone") (or harness "—") status
+                                (or (bndos-task--view-time activity) "—"))))))
     (unless (equal name bndos-task-canvas--name)
       (rename-buffer name t)
       (setq bndos-task-canvas--name name))
@@ -107,11 +106,12 @@
   (let ((buffer (current-buffer))
         (id bndos-task-canvas--session))
     (bndos-task-api-request
-     "GET" "/v1/dashboard" nil
+     "GET" "/v1/dashboard" nil :native t
      :callback
      (lambda (snapshot problem)
        (when (and (not problem) (buffer-live-p buffer))
          (with-current-buffer buffer
+           (setq snapshot (bndos-task-dashboard-data-groups snapshot))
            (unless bndos-task-canvas--task
              (setq bndos-task-canvas--task
                    (cl-loop for group in snapshot
@@ -516,14 +516,39 @@ PREVIEW means a new buffer can be reclaimed when it leaves the preview pane."
     (let ((default-directory (file-name-as-directory (bndos-task-canvas--cwd))))
       (bndos/task-review-here))))
 
+(defun bndos-task-canvas--reveal-dashboard-row (key id project)
+  (let* ((row (seq-find (lambda (row)
+                         (if key (equal key (plist-get row :key))
+                           (equal id (bndos-task-get row :record :scindo :session_id))))
+                       bndos-task--rows))
+         (repo (or (bndos-task-get row :record :repo :main-path)
+                   (and project (file-name-as-directory project))))
+         (root (magit-section-ident magit-root-section))
+         (project-id (cons (cons 'bndos-project repo) root))
+         (group (or (magit-get-section project-id)
+                    (magit-get-section (cons '(bndos-sessions) root)))))
+    ;; Folded groups have no row text until they are expanded and painted.
+    (when (and group (oref group hidden))
+      (magit-section-show group)
+      (bndos-task--print))
+    (when (plist-get row :earlier)
+      (when-let* ((earlier (magit-get-section (cons (cons 'bndos-earlier repo) project-id)))
+                  ((oref earlier hidden)))
+        (magit-section-show earlier)
+        (bndos-task--print)))
+    (or (and row (bndos-task--heading-position (plist-get row :key)))
+        (bndos-task--heading-position id 'bndos-task-session-id))))
+
 (defun bndos-task-canvas-dashboard ()
   "Visit this canvas's row in the dashboard."
   (interactive)
   (let* ((key (plist-get bndos-task-canvas--task :id))
          (id bndos-task-canvas--session)
+         (project bndos-task-canvas--project)
          (source (window-parameter (selected-window) 'bndos-task-canvas-source))
          (find-row (lambda ()
                      (or (and key (bndos-task--heading-position key))
+                         (bndos-task--heading-position id 'bndos-task-bound-session-id)
                          (bndos-task--heading-position id 'bndos-task-session-id))))
          (existing (seq-find (lambda (buffer)
                                (and buffer (with-current-buffer buffer (funcall find-row))))
@@ -541,9 +566,13 @@ PREVIEW means a new buffer can be reclaimed when it leaves the preview pane."
       (setq-local bndos-task--filter-project nil
                   bndos-task--hide-gone nil)
       (setq bndos-task--sessions (bndos-task-api-request "GET" "/v1/sessions"))
-      (bndos-task-dashboard-accept-snapshot (bndos-task-api-request "GET" "/v1/dashboard"))
-      (bndos-task--print)))
-    (goto-char (or (funcall find-row) (user-error "Session row is unavailable")))
+      (let ((snapshot (bndos-task-api-request "GET" "/v1/dashboard" nil :native t)))
+        (bndos-task-dashboard-accept-snapshot
+         (if (vectorp snapshot) (bndos-task-dashboard-data-plist snapshot) snapshot)))
+      (bndos-task--flush-view)))
+    (goto-char (or (funcall find-row)
+                   (bndos-task-canvas--reveal-dashboard-row key id project)
+                   (user-error "Session row is unavailable")))
     (let ((section (magit-current-section)) parents)
       (while (setq section (and section (oref section parent)))
         (push section parents))
@@ -552,6 +581,7 @@ PREVIEW means a new buffer can be reclaimed when it leaves the preview pane."
 (defvar-local bndos-task-canvas--preview-window nil)
 (defvar-local bndos-task-canvas--preview-buffer nil)
 (defvar-local bndos-task-canvas--preview-timer nil)
+(defvar-local bndos-task-canvas--preview-target nil)
 
 (defun bndos-task-canvas--release-preview (buffer)
   (when (and (buffer-live-p buffer)
@@ -569,7 +599,9 @@ PREVIEW means a new buffer can be reclaimed when it leaves the preview pane."
   (bndos-task-canvas--release-preview bndos-task-canvas--preview-buffer)
   (setq bndos-task-canvas--preview-window nil
         bndos-task-canvas--preview-buffer nil
-        bndos-task-canvas--preview-timer nil)
+        bndos-task-canvas--preview-timer nil
+        bndos-task-canvas--preview-target nil)
+  (remove-hook 'bndos-task-dashboard-render-hook #'bndos-task-canvas--schedule-preview t)
   (remove-hook 'post-command-hook #'bndos-task-canvas--schedule-preview t))
 
 (defun bndos-task-canvas--preview-selection (source)
@@ -577,16 +609,19 @@ PREVIEW means a new buffer can be reclaimed when it leaves the preview pane."
          (id (plist-get session :id))
          (key (bndos-task--key-at-point-or-nil))
          (project (or bndos-task--project (bndos-task--project-at-point)
-                      (and session (bndos-task-canvas--project-for session bndos-task--snapshot))))
+                      (and session (bndos-task-canvas--project-for
+                                    session (bndos-task-dashboard-data-groups bndos-task--snapshot)))))
          (buffer (if id
-                     (bndos-task-canvas-buffer id session (and key (bndos-task-store-row key)) project t)
+                     (bndos-task-canvas-buffer id session (and key (bndos-task-store-peek key)) project t)
                    (get-buffer-create " *Scindo canvas preview*")))
          (previous bndos-task-canvas--preview-buffer)
          (other (get-window-with-predicate
-                 (lambda (window) (window-parameter window 'bndos-task-canvas-owner))))
+                 (lambda (window) (window-parameter window 'bndos-task-canvas-owner))
+                 nil (window-frame source)))
          (other-buffer (and other (window-buffer other)))
-         (window (display-buffer-in-side-window
-                  buffer '((side . right) (slot . 1) (window-width . 0.42)))))
+         (window (with-selected-window source
+                   (display-buffer-in-side-window
+                    buffer '((side . right) (slot . 1) (window-width . 0.42))))))
     (unless id
       (with-current-buffer buffer
         (unless (derived-mode-p 'special-mode)
@@ -600,29 +635,50 @@ PREVIEW means a new buffer can be reclaimed when it leaves the preview pane."
     (unless (eq other-buffer buffer) (bndos-task-canvas--release-preview other-buffer))
     (unless (eq previous buffer) (bndos-task-canvas--release-preview previous))))
 
+(defun bndos-task-canvas--preview-source ()
+  (when-let* ((preview bndos-task-canvas--preview-window)
+              ((window-live-p preview))
+              ((eq (window-parameter preview 'bndos-task-canvas-owner) (current-buffer)))
+              (source (window-parameter preview 'bndos-task-canvas-source))
+              ((window-live-p source))
+              ((eq (window-buffer source) (current-buffer))))
+    source))
+
+(defun bndos-task-canvas--previewing-p (id)
+  (equal id (buffer-local-value 'bndos-task-canvas--session
+                                (window-buffer bndos-task-canvas--preview-window))))
+
 (defun bndos-task-canvas--schedule-preview ()
-  (when bndos-task-canvas--preview-timer
-    (cancel-timer bndos-task-canvas--preview-timer))
-  (setq bndos-task-canvas--preview-timer
-        (run-at-time
-         0.12 nil
-         (lambda (dashboard)
-           (when (buffer-live-p dashboard)
-             (with-current-buffer dashboard
-               (setq bndos-task-canvas--preview-timer nil)
-               (let* ((preview bndos-task-canvas--preview-window)
-                      (source (and (window-live-p preview)
-                                   (window-parameter preview 'bndos-task-canvas-source))))
-                 (if (and (window-live-p source) (eq (window-buffer source) dashboard)
-                          (eq (window-parameter preview 'bndos-task-canvas-owner) dashboard))
-                     (save-excursion
-                       (goto-char (window-point source))
-                       (unless (equal (plist-get (bndos-task--session-at-point) :id)
-                                      (buffer-local-value 'bndos-task-canvas--session
-                                                          (window-buffer preview)))
-                         (bndos-task-canvas--preview-selection source)))
-                   (bndos-task-canvas--close-preview))))))
-         (current-buffer))))
+  (if-let* ((source (bndos-task-canvas--preview-source)))
+      (save-excursion
+        (goto-char (window-point source))
+        (let ((id (plist-get (bndos-task--session-at-point) :id)))
+          ;; An unchanged selection leaves both the canvas and its timer alone.
+          (unless (and bndos-task-canvas--preview-timer
+                       (equal id bndos-task-canvas--preview-target))
+            (when bndos-task-canvas--preview-timer
+              (cancel-timer bndos-task-canvas--preview-timer)
+              (setq bndos-task-canvas--preview-timer nil))
+            (unless (bndos-task-canvas--previewing-p id)
+              (setq bndos-task-canvas--preview-target id
+                    bndos-task-canvas--preview-timer
+                    (run-at-time 0.12 nil #'bndos-task-canvas--follow-preview (current-buffer)))))))
+    (bndos-task-canvas--close-preview)))
+
+(defun bndos-task-canvas--follow-preview (dashboard)
+  (when (buffer-live-p dashboard)
+    (with-current-buffer dashboard
+      (setq bndos-task-canvas--preview-timer nil)
+      (if-let* ((source (bndos-task-canvas--preview-source)))
+          (save-excursion
+            (goto-char (window-point source))
+            (let ((id (plist-get (bndos-task--session-at-point) :id)))
+              (unless (bndos-task-canvas--previewing-p id)
+                (if (or (bndos-task--input-busy-p)
+                        (not (equal id bndos-task-canvas--preview-target)))
+                    (bndos-task-canvas--schedule-preview)
+                  (bndos-task-canvas--preview-selection source)))))
+        (bndos-task-canvas--close-preview)))))
 
 (defun bndos-task-canvas-preview ()
   "Show a canvas beside this dashboard and follow the selected row."
@@ -630,6 +686,7 @@ PREVIEW means a new buffer can be reclaimed when it leaves the preview pane."
     (user-error "No session on this line"))
   (bndos-task-canvas--preview-selection (selected-window))
   (add-hook 'post-command-hook #'bndos-task-canvas--schedule-preview nil t)
+  (add-hook 'bndos-task-dashboard-render-hook #'bndos-task-canvas--schedule-preview nil t)
   (add-hook 'kill-buffer-hook #'bndos-task-canvas--close-preview nil t)
   (add-hook 'change-major-mode-hook #'bndos-task-canvas--close-preview nil t))
 

@@ -131,13 +131,19 @@
         (should-error (bndos-task-store-review key "save_local" :document doc :expected nil)
                       :type 'user-error)))))
 
+(defun bndos-test-dashboard-worktree (repo branch)
+  (let ((path (bndos-test-worktree repo branch "main")))
+    ;; Scindo groups branches already merged into main as earlier.
+    (bndos-test-commit path branch branch branch)
+    path))
+
 (ert-deftest bndos-scindo-project-dashboards ()
   (bndos-test-with-repo repo-a
     ;; Both checkouts have the same basename.
     (bndos-test-with-repo repo-b
-      (let* ((alpha (bndos-test-worktree repo-a "alpha" "main"))
-             (zulu (bndos-test-worktree repo-a "zulu" "main"))
-             (bravo (bndos-test-worktree repo-b "bravo" "main"))
+      (let* ((alpha (bndos-test-dashboard-worktree repo-a "alpha"))
+             (zulu (bndos-test-dashboard-worktree repo-a "zulu"))
+             (bravo (bndos-test-dashboard-worktree repo-b "bravo"))
              (key-a (plist-get (bndos-task-api-project "status" repo-a :target alpha) :id))
              (key-z (plist-get (bndos-task-api-project "status" repo-a :target zulu) :id))
              (key-b (plist-get (bndos-task-api-project "status" repo-b :target bravo) :id))
@@ -174,9 +180,10 @@
                   (should-not (buffer-local-value 'bndos-task--hide-gone dash-b))
                   (let ((root-b (buffer-local-value 'magit-root-section dash-b))
                         ;; This Git-only change has to arrive through the event stream.
-                        (new (bndos-test-worktree repo-a "charlie" "main")))
+                        (new (bndos-test-dashboard-worktree repo-a "charlie")))
                     (let ((key (plist-get (bndos-task-api-project "status" repo-a :target new) :id)))
-                      (should (bndos-proc-wait (lambda () (heading dash-a key)) 10))
+                      ;; Git-only discovery also waits for the daemon's Git cache.
+                      (should (bndos-proc-wait (lambda () (heading dash-a key)) 30))
                       (should-not (heading dash-b key)))
                     (should (eq root-b (buffer-local-value 'magit-root-section dash-b))))
                   (should (eq (selected-window) right))
@@ -206,8 +213,9 @@
                              (buffer-local-value 'bndos-task-watch--project-stream dash-b))))
                   ;; With event streams stopped, only the manual refresh can pick up this worktree.
                   (bndos-task-watch-mode -1)
-                  (let* ((new (bndos-test-worktree repo-b "delta" "main"))
-                         (key (plist-get (bndos-task-api-project "status" repo-b :target new) :id)))
+                  (let* ((new (bndos-test-scindo-start repo-b "delta"))
+                         (key (plist-get new :id)))
+                    (bndos-test-commit (plist-get new :worktree) "delta" "delta" "delta")
                     (bndos/task-dashboard-refresh)
                     (should (bndos-proc-wait (lambda () (heading dash-b key)) 30)))))
             (bndos-task-watch-mode -1)
