@@ -1,46 +1,99 @@
 #+title: bndos tasks
 
-Parallel coding tasks: each task is a git worktree (worktrunk) whose agent is
-a session in the [[https://github.com/smagnuso/hydra-acp][Hydra ACP]] daemon, reviewed in diff-review.  Emacs, leader
-agents and =bin/bndos-task= are all clients of the same session.  Nothing
-here commits, pushes, merges or deletes worktrees.
+The dashboard, agent-shell, and diff-review use Scindo's session manager.
+A task has a Git worktree and can have a managed session. Open the same
+session in Emacs or Swivelnode when both clients use the same manager.
+Standalone sessions appear under *Sessions* on the dashboard.
 
-Needs =hydra-acp= and =wt= on =PATH=, and =~/.hydra-acp/config.json= mapping
-agent ids to the ACP adapters agent-shell uses:
+* Setup
 
-#+begin_src json
-{"agents": {"claude-code": {"command": "claude-agent-acp"},
-            "codex": {"command": "codex-acp"}}}
-#+end_src
+The =com.swivelnode.sessions= LaunchAgent serves =http://127.0.0.1:7358=.
+Emacs reads its bearer token from =~/.scindo/sessions/token= and uses
+=curl= for HTTP and server-sent events. Agent-shell attaches with
+=~/.local/bin/scindo-sessions acp --session ID=. For a private daemon, set
+=SCINDO_SESSIONS_URL= and =SCINDO_SESSIONS_DIR= before starting Emacs.
 
 * Use
 
-| Key         | Command                  |                                       |
-|-------------+--------------------------+---------------------------------------|
-| =SPC g w w= | =bndos/task-dashboard=   | tasks of the known projects           |
-| =SPC g w s= | =bndos/task-select=      | open a task's review                  |
-| =SPC g w n= | =bndos/task-start=       | new worktree and agent                |
-| =SPC g w r= | =bndos/task-review-here= | review the worktree you're in         |
-| =SPC g w a= | =bndos/task-agent-here=  | its agent-shell                       |
-| =SPC g w i= | =bndos/task-adopt=       | adopt an earlier conversation         |
-| =SPC g w b= | =bndos/task-set-parent=  | record the parent branch              |
-| =SPC g w p= | =bndos/task-add-project= | add a repository                      |
+| Key         | Command                    | Action                            |
+|-------------+----------------------------+-----------------------------------|
+| =SPC g w w= | =bndos/task-dashboard=     | Show project tasks and sessions   |
+| =SPC g w s= | =bndos/task-select=        | Open a task's review              |
+| =SPC g w n= | =bndos/task-start=         | Start a worktree and session      |
+| =SPC g w r= | =bndos/task-review-here=   | Review the current worktree       |
+| =SPC g w t= | =bndos/task-review-tree=   | Show the review's file tree       |
+| =SPC g w a= | =bndos/task-agent-here=    | Open the current task's session   |
+| =SPC g w i= | =bndos/task-adopt=         | Adopt a native conversation       |
+| =SPC g w b= | =bndos/task-set-parent=    | Record the parent branch          |
+| =SPC g w p= | =bndos/task-add-project=   | Register a repository             |
+| =SPC g w P= | =bndos/task-project-config= | Edit project session defaults  |
+| =SPC g w c= | =bndos/task-session-config= | Edit task session defaults     |
+| =SPC g w x= | =bndos/task-teardown=      | Preview teardown and confirm      |
 
-A review is diff-review's, with the agent flow on =C-c C-<key>= in the
-overview and under =C-c _= in files; =C-h m= lists them.  Line comments are
-made in a file's diff view (=g==, =gC=).  =bin/bndos-task --help= covers the
-command line.
+In the dashboard, =RET= opens the review, =o= switches to its worktree,
+=v= opens agent-shell, and =!= answers the selected session's permission.
+=P= toggles the project filter. In the gone section, =w= restores an
+eligible checkout and =x= archives the task. =X= previews teardown from a
+live task row. Scindo requires merged PR evidence before removing a
+clean checkout and retains the branch.
 
-* Data
+The config commands edit Scindo =ConfigPatch= JSON. The daemon combines
+project defaults, task defaults, then explicit session overrides. Use a
+prefix argument with =bndos/task-start= to edit those overrides before
+composing the prompt. The =mcp_servers= map names each server. A value can
+define an approved =stdio= or =http= server, or be =null= to clear an
+inherited server. Credentials can be referenced by environment variable
+name. The daemon validates the named grants and harness support.
 
-| What                              | Where                                            |
-|-----------------------------------+--------------------------------------------------|
-| threads, viewed marks, scope      | =<common git dir>/review/<branch>.json=          |
-| task records, briefs, agents      | =$XDG_STATE_HOME/bndos-tasks/=                   |
-| parent, agent, session, ticket    | =git config branch.<branch>.bndos-*=             |
-| sessions and transcripts          | Hydra's =~/.hydra-acp/=                          |
+Reviews use diff-review. =C-h m= shows the review keys under =C-c C-<key>=
+in the overview and =C-c _= in files. Make line comments in the file's diff
+view using =g== and =gC=. The whole-task, staged, unstaged and uncommitted
+views use local Git. Use =C-c C-f= to pin the current committed head as a
+review iteration. Scindo tracks review revisions, worker requests and AI
+runs. For a pull request, the existing draft commands compose and edit
+Scindo drafts. To send selected drafts, configure
+=bndos-task-forge-approval-file= with the operator credential configured
+on the daemon, then use =bndos-review-send=. The same command reconciles
+an uncertain receipt. The leader CLI is =scindo-sessions task --help=.
 
-* Tests
+* Migrate
 
-=tests/tasks/run-tests.sh=: =emacs -Q --batch= against Doom's packages, with
-temporary repositories and a stub agent behind a private Hydra daemon.
+Preview in the reviewed config checkout before applying.
+
+#+begin_src sh
+modules/bndos/tasks/bin/import-legacy-projects --dry-run
+#+end_src
+
+Check each project's status, errors and skipped entries. After review,
+the owner can apply the import against the live daemon.
+
+#+begin_src sh
+~/.local/bin/scindo-sessions projects import-legacy-projects \
+  --legacy-state ~/.local/state/bndos-tasks --apply
+#+end_src
+
+Use =--legacy-state DIR= with the script for a different source. For a
+rehearsal, copy both the state directory and the Git repositories, point
+the copy's =projects.json= and legacy task paths at the copied checkouts,
+and use a private daemon. Import can write review files in the Git common
+directory, so copying the registry alone leaves live repositories in
+scope. Legacy conversation IDs remain historical references. Adopt a
+native conversation to resume it, or start a Scindo session in the task.
+
+Copy =modules/bndos/tasks/skills/task-leader/SKILL.md= to
+=~/.claude/skills/task-leader/SKILL.md= and reload Doom. To roll back the
+editor, check out =main= in the primary Doom checkout, restore the
+previous external skill and restart Emacs. Scindo state and transactions
+performed during the cutover remain on disk.
+
+* Data and tests
+
+Scindo owns project/task records, session journals and permissions. It
+serves review documents and drafts stored under =<common git dir>/review=.
+Task-parent changes go to the daemon.
+
+Run =tests/tasks/run-tests.sh= for byte compilation and =emacs -Q --batch=
+tests. The runner starts Scindo on an ephemeral loopback port with private
+state and uses the Swivelnode ACP and forge fixtures. Set
+=SCINDO_SESSIONS_FIXTURES= to use a different checkout of the fixtures or
+=SCINDO_SESSIONS_BIN= to use a different Scindo build.
