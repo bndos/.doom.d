@@ -313,7 +313,9 @@
                                '(:id "a" :repo "/test" :branch "active" :worktree "/work/active" :parent "main"))
                               (_ (ert-fail path))) nil))))
         (bndos-task-dashboard-accept-view snapshot)
-        (should-not requests)
+        ;; The compact row has no parent. Fetch its link eagerly while
+        ;; keeping the rest of the details and earlier pages lazy.
+        (should (equal requests '("/v1/dashboard/projects/p/tasks/a")))
         (goto-char (bndos-task--heading-position "a"))
         (magit-section-toggle (magit-current-section))
         (bndos-task--flush-view)
@@ -329,5 +331,6 @@
         (bndos-task--flush-view)
         (should (bndos-task--heading-position "c"))
         (should (equal (nreverse requests) '("/v1/dashboard/projects/p/tasks/a"
+                                            "/v1/dashboard/projects/p/tasks/a"
                                             "/v1/dashboard/projects/p/earlier"
                                             "/v1/dashboard/projects/p/earlier?after=b")))))))
