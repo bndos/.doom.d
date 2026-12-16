@@ -64,7 +64,7 @@
                  (bndos-task--dashboard-path "/v1/dashboard/events" bndos-task--project)
                  (lambda (snapshot)
                    (when (buffer-live-p buffer)
-                     (with-current-buffer buffer (bndos-task-dashboard-accept-view snapshot))))
+                     (with-current-buffer buffer (bndos-task-dashboard-queue-view snapshot))))
                  #'ignore))
         (file-error nil)))
     (add-hook 'kill-buffer-hook #'bndos-task-watch--stop-project nil t)

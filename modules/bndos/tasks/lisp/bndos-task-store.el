@@ -51,11 +51,11 @@
                                  "rev-parse" "--path-format=absolute" "--git-common-dir"))
         (file-name-as-directory (file-truename (string-trim (buffer-string))))))))
 
-(defun bndos-task-store-record (row)
-  "Build the fields used by the local review and dashboard from ROW."
+(defun bndos-task-store-record (row &optional dashboard)
+  "Build the local record for ROW. Skip Git lookup for a DASHBOARD row."
   (let* ((repo (file-name-as-directory (plist-get row :repo)))
          (worktree (file-name-as-directory (plist-get row :worktree)))
-         (git-dir (bndos-task-store-common-dir repo)))
+         (git-dir (unless dashboard (bndos-task-store-common-dir repo))))
     (list :key (plist-get row :id) :branch (plist-get row :branch) :scindo row
           :repo (list :main-path repo :common-dir git-dir
                       :project (file-name-nondirectory (directory-file-name repo)))
