@@ -79,6 +79,6 @@ else
     --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") t))'
   "$timeout" 240 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
     -l bndos-core-tests -l bndos-review-tests -l bndos-diff-review-tests -l bndos-changes-tests \
-    -l bndos-outbox-tests -l bndos-skill-tests \
+    -l bndos-outbox-tests -l bndos-skill-tests -l bndos-dashboard-view-tests \
     --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") t))'
 fi
