@@ -101,6 +101,27 @@
               (setq best repo length (length checkout)))))))
     best))
 
+(defun bndos-task-canvas--find-bound-task (projects)
+  "Try the canvas session ID as a task selector in PROJECTS."
+  (when-let* ((project (car projects))
+              (project-id (plist-get project :id)))
+    (let ((buffer (current-buffer))
+          (id bndos-task-canvas--session))
+      (bndos-task-api-request
+       "GET" (bndos-task-dashboard-data-project-path
+              project-id (concat "/tasks/" (bndos-task-api-segment id))) nil
+       :callback
+       (lambda (task problem)
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (when (and (equal id bndos-task-canvas--session) (not bndos-task-canvas--task))
+               (cond
+                ((and (not problem) (equal (plist-get task :session_id) id))
+                 (setq bndos-task-canvas--task task)
+                 (bndos-task-canvas--render-header))
+                ((or (not problem) (string-prefix-p "Scindo HTTP 404:" problem))
+                 (bndos-task-canvas--find-bound-task (cdr projects))))))))))))
+
 (defun bndos-task-canvas--get-project ()
   ;; This also resolves task bindings when opened by session ID or from a shell.
   (let ((buffer (current-buffer))
@@ -111,16 +132,30 @@
      (lambda (snapshot problem)
        (when (and (not problem) (buffer-live-p buffer))
          (with-current-buffer buffer
-           (setq snapshot (bndos-task-dashboard-data-groups snapshot))
-           (unless bndos-task-canvas--task
-             (setq bndos-task-canvas--task
-                   (cl-loop for group in snapshot
-                            thereis (cl-find id (plist-get group :tasks) :test #'equal
-                                            :key (lambda (task) (plist-get task :session_id))))))
-           (unless bndos-task-canvas--project
-             (setq bndos-task-canvas--project
-                   (bndos-task-canvas--project-for bndos-task-canvas--info snapshot)))
-           (bndos-task-canvas--render-header)))))))
+           (let* ((groups (bndos-task-dashboard-data-groups snapshot))
+                  (compact (hash-table-p snapshot))
+                  (session (and compact (gethash id (gethash "sessions" snapshot)))))
+             (unless bndos-task-canvas--task
+               (setq bndos-task-canvas--task
+                     (cl-loop for group in groups
+                              thereis (cl-find id (plist-get group :tasks) :test #'equal
+                                              :key (lambda (task) (plist-get task :session_id))))))
+             (unless bndos-task-canvas--project
+               (setq bndos-task-canvas--project
+                     (bndos-task-canvas--project-for bndos-task-canvas--info groups)))
+             (bndos-task-canvas--render-header)
+             ;; The compact view omits earlier bindings, even when their
+             ;; sessions are still live in linked worktrees.
+             (when (and compact (not bndos-task-canvas--task)
+                        (not (and session (eq (gethash "standalone" session) t))))
+               (let* ((projects (mapcar (lambda (group) (plist-get group :project)) groups))
+                      (hint (and bndos-task-canvas--project
+                                 (directory-file-name bndos-task-canvas--project)))
+                      (preferred (seq-find (lambda (project)
+                                             (equal hint (directory-file-name (plist-get project :repo))))
+                                           projects)))
+                 (bndos-task-canvas--find-bound-task
+                  (if preferred (cons preferred (delq preferred projects)) projects)))))))))))
 
 (defun bndos-task-canvas--section (name)
   ;; Scindo permits 64-character names. Reserve "." for renderer IDs.
@@ -492,7 +527,8 @@ PREVIEW means a new buffer can be reclaimed when it leaves the preview pane."
           (agent-ui-section buffer ".context" :divider nil))
         (bndos-task-canvas--render-header)
         (bndos-task-canvas-refresh)
-        (bndos-task-canvas--get-metadata (not session)))
+        (bndos-task-canvas--get-metadata
+         (not (or task (plist-get session :standalone)))))
       (unless preview (setq bndos-task-canvas--preview-owned nil)))
     buffer))
 

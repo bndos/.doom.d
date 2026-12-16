@@ -684,6 +684,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                  (format "  %d active" active))
        :face 'shadow)
      (vui-newline)
+     (when (and (zerop active) (> earlier-count 0))
+       (vui-fragment (vui-text "    No active tasks" :face 'shadow) (vui-newline)))
      (unless folded
        (bndos-task--view-project-body repo rows earlier sessions shown-earlier widths
                                       (and (plist-member project :earlier_count) page))))))
@@ -886,7 +888,10 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                         (vui-fragment (bndos-task--view-column-headings widths)
                                       (mapcar (lambda (session) (bndos-task--view-session session widths))
                                               standalone))))))))
-     (unless (or rows bndos-task--visible-sessions)
+     (unless (or rows bndos-task--visible-sessions
+                 (seq-some (lambda (project)
+                             (> (or (plist-get (bndos-task--project-row project) :earlier_count) 0) 0))
+                           projects))
        (list (cons 'empty
                    (vui-fragment (vui-text "  No sessions or tasks yet.  + starts a task." :face 'shadow)
                                  (vui-newline))))))))

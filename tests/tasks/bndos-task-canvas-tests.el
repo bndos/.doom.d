@@ -88,6 +88,44 @@
         (goto-char row)
         (should (equal (bndos-task--key-at-point) "earlier"))))))
 
+(ert-deftest bndos-task-canvas-resolves-earlier-task-by-session ()
+  (let ((bndos-task-canvas--buffers (make-hash-table :test #'equal))
+        (bndos-task-store--rows (make-hash-table :test #'equal))
+        (snapshot (json-parse-string
+                   "{\"projects\":{\"other\":{\"id\":\"other\",\"repo\":\"/other\",\"earlier_count\":0},\"doom\":{\"id\":\"doom\",\"repo\":\"/doom\",\"earlier_count\":1}},\"tasks\":{},\"sessions\":{\"unbound\":{\"id\":\"unbound\",\"standalone\":true}}}"))
+        earlier standalone requests)
+    (unwind-protect
+        (cl-letf (((symbol-function 'bndos-task-canvas-refresh) #'ignore)
+                  ((symbol-function 'bndos-task-api-request)
+                   (lambda (_method path _body &rest args)
+                     (push path requests)
+                     (let ((reply (plist-get args :callback)))
+                       (pcase path
+                         ("/v1/sessions/earlier" (funcall reply '(:id "earlier" :harness "codex" :state "idle") nil))
+                         ("/v1/sessions/unbound" (funcall reply '(:id "unbound" :harness "codex" :state "idle") nil))
+                         ("/v1/dashboard" (funcall reply snapshot nil))
+                         ("/v1/dashboard/projects/other/tasks/earlier" (funcall reply nil "Scindo HTTP 404: not found"))
+                         ("/v1/dashboard/projects/doom/tasks/earlier"
+                          (funcall reply '(:id "task" :session_id "earlier" :repo "/doom"
+                                           :branch "feat/dashboard-vui" :archived t) nil))
+                         (_ (ert-fail path)))))))
+          (setq earlier (bndos-task-canvas-buffer "earlier" nil nil "/other/"))
+          (should (equal (buffer-name earlier) "*canvas: doom/feat/dashboard-vui*"))
+          (let ((header (buffer-local-value 'bndos-task-canvas--header earlier)))
+            (should (equal (plist-get header :title) "feat/dashboard-vui"))
+            (should (string-prefix-p "doom · Codex · Idle" (plist-get header :text))))
+          (should (equal (nreverse requests)
+                         '("/v1/sessions/earlier" "/v1/dashboard"
+                           "/v1/dashboard/projects/other/tasks/earlier"
+                           "/v1/dashboard/projects/doom/tasks/earlier")))
+          (setq requests nil
+                standalone (bndos-task-canvas-buffer "unbound"))
+          (should (string-prefix-p "Standalone · Codex · Idle"
+                                   (plist-get (buffer-local-value 'bndos-task-canvas--header standalone) :text)))
+          (should (equal (nreverse requests) '("/v1/sessions/unbound" "/v1/dashboard"))))
+      (dolist (buffer (list earlier standalone))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
 (ert-deftest bndos-scindo-canvas-round-trip ()
   (bndos-test-with-repo repo
     (let* ((session (bndos-task-api-request
