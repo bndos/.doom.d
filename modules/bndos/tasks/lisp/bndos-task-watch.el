@@ -60,7 +60,7 @@
     (let ((buffer (current-buffer)))
       (condition-case nil
           (setq bndos-task-watch--project-stream
-                (bndos-task-api-follow
+                (bndos-task-dashboard-data-follow
                  (bndos-task--dashboard-path "/v1/dashboard/events" bndos-task--project)
                  (lambda (snapshot)
                    (when (buffer-live-p buffer)
@@ -76,12 +76,13 @@
       (progn
         (unless (process-live-p bndos-task-watch--stream)
           (setq bndos-task-watch--stream
-                (bndos-task-api-follow
+                (bndos-task-dashboard-data-follow
                  "/v1/dashboard/events" #'bndos-task-dashboard-accept-snapshot
                  (lambda (process)
                    (when (eq process bndos-task-watch--stream)
                      (setq bndos-task-watch--stream nil))))))
-        (bndos-task-dashboard-refresh-sessions))
+        (unless (hash-table-p bndos-task--snapshot)
+          (bndos-task-dashboard-refresh-sessions)))
     (file-error nil))
   (dolist (buffer (bndos-task--dashboard-buffers))
     (with-current-buffer buffer (bndos-task-watch-project))))

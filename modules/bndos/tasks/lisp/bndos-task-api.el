@@ -154,18 +154,19 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
         (when (< start (length chunk))
           (push (if (zerop start) chunk (substring chunk start)) line-parts))))))
 
-(defun bndos-task-api-follow (path receive disconnected &optional native)
+(defun bndos-task-api-follow (path receive disconnected &optional native sparse)
   "Connect to the SSE resource PATH and pass each JSON event to RECEIVE.
 DISCONNECTED runs when the stream closes.  The caller owns reconnection.
-With NATIVE, keep JSON objects, arrays, and booleans distinct."
+With NATIVE, keep JSON objects, arrays, and booleans distinct.
+SPARSE allows an idle stream to send only SSE keepalives."
   (let ((args (bndos-task-api--args "GET" path))
         (input (bndos-task-api--input nil '("Accept: text/event-stream")))
         (default-directory temporary-file-directory)
         process)
     (setq process
           (make-process
-           :name "scindo-events" :command (append (list "curl") args
-                                                 '("--no-buffer" "--fail" "--speed-limit" "1" "--speed-time" "45"))
+           :name "scindo-events" :command (append (list "curl") args '("--no-buffer" "--fail")
+                                                 (unless sparse '("--speed-limit" "1" "--speed-time" "45")))
            :connection-type 'pipe :coding 'utf-8-unix :noquery t :stderr nil
            :filter (bndos-task-api--event-filter receive native)
            :sentinel (lambda (proc _)

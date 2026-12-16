@@ -247,3 +247,68 @@
       (when (buffer-live-p buffer)
         (with-current-buffer buffer (setq bndos-task--view-timer nil))
         (kill-buffer buffer)))))
+
+(ert-deftest bndos-dashboard-compact-stream-resyncs-on-revision-gap ()
+  (let (deliver closed accepted)
+    (cl-letf (((symbol-function 'bndos-task-api-follow)
+               (lambda (_path receive _disconnected native sparse)
+                 (should (and native sparse))
+                 (setq deliver receive)
+                 'stream))
+              ((symbol-function 'delete-process) (lambda (stream) (push stream closed))))
+      (bndos-task-dashboard-data-follow "/events" (lambda (view) (push view accepted)) #'ignore)
+      (funcall deliver (json-parse-string
+                        "{\"revision\":0,\"dashboard\":{\"projects\":{},\"tasks\":{\"old\":{\"id\":\"old\"}},\"sessions\":{}}}"))
+      (funcall deliver (json-parse-string
+                        "{\"base_revision\":0,\"revision\":1,\"changes\":{\"projects\":{\"upserts\":{},\"removals\":[]},\"tasks\":{\"upserts\":{\"new\":{\"id\":\"new\"}},\"removals\":[\"old\"]},\"sessions\":{\"upserts\":{},\"removals\":[]}}}"))
+      (should (gethash "new" (gethash "tasks" (car accepted))))
+      (should-not (gethash "old" (gethash "tasks" (car accepted))))
+      (should (gethash "old" (gethash "tasks" (cadr accepted))))
+      (funcall deliver (json-parse-string "{\"base_revision\":3,\"revision\":4,\"changes\":{}}"))
+      (should (equal closed '(stream)))
+      (should (= (length accepted) 2))
+      (bndos-task-dashboard-data-follow "/events" (lambda (view) (push view accepted)) #'ignore)
+      (funcall deliver (json-parse-string
+                        "{\"revision\":0,\"dashboard\":{\"projects\":{},\"tasks\":{},\"sessions\":{}}}"))
+      (should (= 0 (hash-table-count (gethash "tasks" (car accepted))))))))
+
+(ert-deftest bndos-dashboard-compact-loads-earlier-pages-and-details-on-expand ()
+  (let ((bndos-task--snapshot nil)
+        (bndos-task-store--rows (make-hash-table :test #'equal))
+        (snapshot (json-parse-string
+                   "{\"projects\":{\"p\":{\"id\":\"p\",\"repo\":\"/test\",\"earlier_count\":2}},\"tasks\":{\"a\":{\"id\":\"a\",\"project_id\":\"p\",\"repo\":\"/test\",\"branch\":\"active\"}},\"sessions\":{}}"))
+        requests)
+    (with-temp-buffer
+      (bndos-task-dashboard-mode)
+      (cl-letf (((symbol-function 'bndos-task-api-request)
+                 (lambda (_method path _body &rest args)
+                   (push path requests)
+                   (funcall (plist-get args :callback)
+                            (pcase path
+                              ("/v1/dashboard/projects/p/earlier"
+                               '(:tasks ((:id "b" :project_id "p" :repo "/test" :branch "first" :archived t))
+                                 :next_cursor "b"))
+                              ("/v1/dashboard/projects/p/earlier?after=b"
+                               '(:tasks ((:id "c" :project_id "p" :repo "/test" :branch "second" :archived t))))
+                              ("/v1/dashboard/projects/p/tasks/a"
+                               '(:id "a" :repo "/test" :branch "active" :worktree "/work/active" :parent "main"))
+                              (_ (ert-fail path))) nil))))
+        (bndos-task-dashboard-accept-view snapshot)
+        (should-not requests)
+        (goto-char (bndos-task--heading-position "a"))
+        (magit-section-toggle (magit-current-section))
+        (bndos-task--flush-view)
+        (should (string-search "/work/active" (buffer-string)))
+        (goto-char (point-min))
+        (search-forward "2 earlier")
+        (beginning-of-line)
+        (magit-section-toggle (magit-current-section))
+        (bndos-task--flush-view)
+        (should (bndos-task--heading-position "b"))
+        (should-not (bndos-task--heading-position "c"))
+        (bndos-task--fetch-earlier "/test/" t)
+        (bndos-task--flush-view)
+        (should (bndos-task--heading-position "c"))
+        (should (equal (nreverse requests) '("/v1/dashboard/projects/p/tasks/a"
+                                            "/v1/dashboard/projects/p/earlier"
+                                            "/v1/dashboard/projects/p/earlier?after=b")))))))

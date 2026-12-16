@@ -341,17 +341,19 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                                 (bndos-task--refresh-dashboard-buffers repo)))))
 
 (defun bndos-task--rows-from-snapshot (snapshot)
-  (cl-loop for project in snapshot append
-           (cl-loop for task in (plist-get project :tasks)
-                    for key = (bndos-task-store-remember task)
-                    collect (list :key key :record (bndos-task-store-record task t)
-                                  :earlier (or (plist-get task :archived)
-                                               (plist-get task :gone)
-                                               (equal (plist-get task :state) "missing")
-                                               (equal (bndos-task-get task :session :state) "missing"))
-                                  :missing (plist-get task :gone)
-                                  :branch-state (when (plist-get task :gone)
-                                                  (if (plist-get task :restore_eligible) "kept" "deleted"))))))
+  (cl-loop for project in (bndos-task-dashboard-data-groups snapshot) append
+           (mapcar #'bndos-task--row (plist-get project :tasks))))
+
+(defun bndos-task--row (task)
+  (list :key (bndos-task-store-remember task) :record (bndos-task-store-record task t)
+        :earlier (or (plist-get task :archived)
+                     (and (not (plist-get task :compact))
+                          (or (plist-get task :gone)
+                              (equal (plist-get task :state) "missing")
+                              (equal (bndos-task-get task :session :state) "missing"))))
+        :missing (plist-get task :gone)
+        :branch-state (when (plist-get task :gone)
+                        (if (plist-get task :restore_eligible) "kept" "deleted"))))
 
 ;;; Dashboard
 
@@ -400,6 +402,10 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (add-hook 'post-command-hook #'bndos-task--end-command 90)
 (defvar-local bndos-task--rows nil "Rows from this dashboard's last inventory.")
 (defvar-local bndos-task--view-snapshot nil "Latest snapshot for this dashboard.")
+(defvar-local bndos-task--view-source nil "Unadapted dashboard snapshot.")
+(defvar-local bndos-task--view-sessions nil)
+(defvar-local bndos-task--earlier-pages nil)
+(defvar-local bndos-task--task-details nil)
 (defvar-local bndos-task--visible-sessions nil "Standalone sessions shown in this dashboard.")
 (defvar-local bndos-task--problem nil "Last refresh error for this dashboard.")
 (defvar-local bndos-task--revision 0 "Counter used to discard superseded refresh responses.")
@@ -441,7 +447,9 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 \\{bndos-task-dashboard-mode-map}"
   :interactive nil
   (setq-local truncate-lines t
-              line-spacing 0.12)
+              line-spacing 0.12
+              bndos-task--earlier-pages (make-hash-table :test #'equal)
+              bndos-task--task-details (make-hash-table :test #'equal))
   ;; Use dashboard defaults for new sections and keep folds within this view.
   (setq-local buffer-invisibility-spec t
               magit-section-initial-visibility-alist nil
@@ -487,7 +495,17 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defun bndos-task--details (row)
   (let* ((record (plist-get row :record))
          (task (plist-get record :scindo)))
-    (seq-filter #'cdr
+    (if (plist-get task :compact)
+        (let ((detail (gethash (plist-get task :id) bndos-task--task-details)))
+          (cond ((plist-get detail :task)
+                 (bndos-task--details
+                  (list :record (bndos-task-store-record (plist-get detail :task) t)
+                        :missing (plist-get (plist-get detail :task) :gone)
+                        :branch-state (if (plist-get (plist-get detail :task) :restore_eligible)
+                                          "kept" "deleted"))))
+                ((plist-get detail :problem) (list (cons "details" (plist-get detail :problem))))
+                (t '(("details" . "Loading…")))))
+      (seq-filter #'cdr
                 (list (cons "parent" (bndos-task--row-parent row))
                       (cons "worktree" (abbreviate-file-name (bndos-task-get record :worktree :path)))
                       (cons "changes" (bndos-task--tree-label row))
@@ -496,7 +514,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                       (cons "last turn" (plist-get task :last_turn_ended_at))
                       (cons "review" (string-join (delq nil (list (plist-get task :review)
                                                                   (bndos-task--review-summary row))) "  "))
-                      (cons "ticket" (plist-get task :ticket))))))
+                      (cons "ticket" (plist-get task :ticket)))))))
 (defun bndos-task--section-heading (depth type value folded text face &rest props)
   "Mark the start of a Magit section in the VUI output."
   (apply #'vui-text text :face face 'bndos-task-view-section
@@ -556,7 +574,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
           (or (plist-get session :updated_at) (plist-get task :last_turn_ended_at)))))
 
 (defun bndos-task--row-fields (session &optional row)
-  (cons (or (plist-get session :title) (plist-get session :id))
+  (cons (or (plist-get session :title) (bndos-task-get row :record :scindo :title)
+            (plist-get session :id))
         (bndos-task--session-display
          session (bndos-task-get row :record :scindo)
          (when (plist-get row :missing) (plist-get row :branch-state)))))
@@ -579,7 +598,9 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defun bndos-task--view-task (row prefix continuation widths repo &optional earlier)
   (let* ((key (plist-get row :key))
          (branch (bndos-task--row-branch row))
-         (columns (bndos-task--row-fields (bndos-task-get row :record :scindo :session) row))
+         (session (bndos-task-get row :record :scindo :session))
+         (session-id (plist-get session :id))
+         (columns (bndos-task--row-fields session row))
          (parents (if earlier
                       `((bndos-earlier . ,repo) (bndos-project . ,repo))
                     `((bndos-project . ,repo))))
@@ -587,7 +608,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
          (details (unless folded (bndos-task--details row)))
          ;; Retain only visible dependencies. Git and review changes can't
          ;; invalidate a closed row, and closed details are never formatted.
-         (fields (list widths prefix continuation earlier folded details branch
+         (fields (list widths prefix continuation earlier folded details branch session-id
                        bndos-task--view-date columns))
          (cached (and bndos-task--rendered-rows (gethash key bndos-task--rendered-rows)))
          (entry
@@ -604,7 +625,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                               (propertize (bndos-task-view-line branch) 'face 'bold))
                       (car widths))
                      columns)
-                    nil 'bndos-task-key key :help-echo branch)
+                    nil 'bndos-task-key key 'bndos-task-bound-session-id session-id :help-echo branch)
                    (vui-newline)
                    (cl-loop for (label . value) in details
                             unless (equal value "")
@@ -633,11 +654,25 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defun bndos-task--row-less-p (a b)
   (bndos-task--branch-less-p (bndos-task--row-branch a) (bndos-task--row-branch b)))
 
+(defun bndos-task--project-row (repo)
+  (cl-loop for group in bndos-task--view-snapshot
+           for project = (plist-get group :project)
+           when (equal repo (file-name-as-directory (plist-get project :repo)))
+           return project))
+
 (defun bndos-task--view-project (repo all sessions widths)
   "Render the branch tree and standalone SESSIONS for REPO."
   (let* ((rows (seq-remove (lambda (row) (plist-get row :earlier)) all))
-         (earlier (seq-filter (lambda (row) (plist-get row :earlier)) all))
-         (shown-earlier (unless bndos-task--hide-gone earlier))
+         (project (bndos-task--project-row repo))
+         (page (gethash repo bndos-task--earlier-pages))
+         (earlier (if (plist-member project :earlier_count)
+                      (seq-remove (lambda (row) (seq-some (lambda (active)
+                                                           (equal (plist-get row :key) (plist-get active :key)))
+                                                         rows))
+                                  (plist-get page :rows))
+                    (seq-filter (lambda (row) (plist-get row :earlier)) all)))
+         (earlier-count (or (plist-get project :earlier_count) (length earlier)))
+         (shown-earlier (and (not bndos-task--hide-gone) (> earlier-count 0) earlier-count))
          (active (+ (length rows) (length sessions)))
          (folded (bndos-task--folded-p 'bndos-project repo nil (zerop active))))
     (vui-fragment
@@ -645,14 +680,15 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                                  (concat "  " (file-name-nondirectory (directory-file-name repo)))
                                  'bndos-task-view-heading :help-echo repo)
      (vui-text (if (zerop active)
-                   (format "  0 active · %d earlier" (length earlier))
+                   (format "  0 active · %d earlier" earlier-count)
                  (format "  %d active" active))
        :face 'shadow)
      (vui-newline)
      (unless folded
-       (bndos-task--view-project-body repo rows earlier sessions shown-earlier widths)))))
+       (bndos-task--view-project-body repo rows earlier sessions shown-earlier widths
+                                      (and (plist-member project :earlier_count) page))))))
 
-(defun bndos-task--view-project-body (repo rows earlier sessions shown-earlier widths)
+(defun bndos-task--view-project-body (repo rows earlier sessions shown-earlier widths page)
   (let* ((branches (mapcar #'bndos-task--row-branch rows))
          (earlier-branches (mapcar #'bndos-task--row-branch earlier))
          (by-parent (seq-group-by #'bndos-task--row-parent rows))
@@ -681,8 +717,13 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                            :face 'shadow)
                          (vui-newline) (tree base "    ")))
        (when (assoc nil by-parent)
-         (vui-fragment (vui-text "    No recorded parent" :face 'shadow)
-                       (vui-newline) (tree nil "    ")))
+         (if (hash-table-p bndos-task--view-source)
+             (cl-loop for row in (sort (copy-sequence (cdr (assoc nil by-parent)))
+                                       #'bndos-task--row-less-p)
+                      do (push row seen)
+                      collect (bndos-task--view-task row "    " "    " widths repo))
+           (vui-fragment (vui-text "    No recorded parent" :face 'shadow)
+                         (vui-newline) (tree nil "    "))))
        ;; Keep every task reachable even if its recorded parents form a cycle.
        (cl-loop for row in (sort rows #'bndos-task--row-less-p)
                 unless (memq row seen)
@@ -693,11 +734,26 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                                             `((bndos-project . ,repo)) t)))
            (vui-fragment
             (bndos-task--section-heading 2 'bndos-earlier repo folded
-                                        (format "    %d earlier" (length shown-earlier)) 'shadow)
+                                        (format "    %d earlier" shown-earlier) 'shadow)
             (vui-newline)
             (unless folded
-              (cl-loop for row in (sort shown-earlier #'bndos-task--row-less-p)
-                       collect (bndos-task--view-task row "      " "      " widths repo t))))))
+              (vui-fragment
+               (cl-loop for row in (sort (copy-sequence earlier) #'bndos-task--row-less-p)
+                        collect (bndos-task--view-task row "      " "      " widths repo t))
+               (cond
+                ((plist-get page :loading) (vui-text "      Loading earlier tasks…" :face 'shadow))
+                ((plist-get page :problem)
+                 (vui-fragment (vui-text (concat "      " (plist-get page :problem)) :face 'warning)
+                               (vui-newline) (vui-space 6)
+                               (bndos-task-view--button "Retry"
+                                (lambda () (bndos-task--fetch-earlier repo (plist-get page :next))))))
+                ((plist-get page :next)
+                 (vui-fragment (vui-space 6)
+                               (bndos-task-view--button "Load more earlier tasks"
+                                (lambda () (bndos-task--fetch-earlier repo t)))))
+                ((and (hash-table-p bndos-task--view-source) (not page))
+                 (vui-text "      Loading earlier tasks…" :face 'shadow)))
+               (when (hash-table-p bndos-task--view-source) (vui-newline)))))))
        (vui-newline)))))
 
 (defun bndos-task--view-column-headings (widths)
@@ -720,18 +776,23 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                     (let ((record (plist-get row :record)))
                       (and (not (plist-get row :missing))
                            (equal repo (bndos-task-get record :repo :main-path))
-                           (string-prefix-p (bndos-task-get record :worktree :path) cwd))))
+                           (when-let* ((path (bndos-task-get record :worktree :path)))
+                             (string-prefix-p path cwd)))))
                   bndos-task--rows))))
 
 (defun bndos-task--update-visible-sessions ()
   "Recompute standalone sessions for this dashboard and return whether they changed."
-  (let* ((bound (cl-loop for group in (append bndos-task--view-snapshot bndos-task--snapshot) append
-                         (mapcar (lambda (task) (plist-get task :session_id)) (plist-get group :tasks))))
+  (let* ((compact (hash-table-p bndos-task--view-source))
+         (bound (unless compact
+                  (cl-loop for group in (append bndos-task--view-snapshot
+                                               (bndos-task-dashboard-data-groups bndos-task--snapshot)) append
+                           (mapcar (lambda (task) (plist-get task :session_id)) (plist-get group :tasks)))))
          (repo (or bndos-task--project bndos-task--filter-project))
          (visible (seq-remove (lambda (session)
-                                (or (member (plist-get session :id) bound)
+                                (or (if compact (not (plist-get session :standalone))
+                                      (member (plist-get session :id) bound))
                                     (not (bndos-task--session-in-project-p session repo))))
-                              bndos-task--sessions)))
+                              (if compact bndos-task--view-sessions bndos-task--sessions))))
     (unless (equal visible bndos-task--visible-sessions)
       (setq bndos-task--visible-sessions visible)
       t)))
@@ -774,6 +835,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
          (standalone (cdr (assoc nil sessions)))
          (rows (if repo (cdr (assoc repo groups)) bndos-task--rows))
          (live (seq-remove (lambda (row) (plist-get row :earlier)) rows))
+         (session-ids (mapcar (lambda (row) (bndos-task-get row :record :scindo :session_id)) live))
          (attention
           (append (cl-loop for row in live
                            for session = (bndos-task-get row :record :scindo :session)
@@ -781,8 +843,11 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                            append
                            (bndos-task-view-attention session (bndos-task--row-branch row)
                                                       (bndos-task-get row :record :repo :project)))
-                  (cl-loop for session in bndos-task--visible-sessions
-                           when (or (plist-get session :pending) (plist-get session :canvases))
+                  (cl-loop for session in (if (hash-table-p bndos-task--view-source)
+                                              bndos-task--view-sessions bndos-task--visible-sessions)
+                           when (and (not (member (plist-get session :id) session-ids))
+                                     (or (null repo) (bndos-task--session-in-project-p session repo))
+                                     (or (plist-get session :pending) (plist-get session :canvases)))
                            append (bndos-task-view-attention
                                    session (plist-get session :id)
                                    (abbreviate-file-name (plist-get session :cwd))))))
@@ -927,10 +992,69 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (unless finished
       (bndos-task--schedule-view))))
 
+(defun bndos-task--fetch-earlier (repo &optional more)
+  (when-let* ((project (bndos-task--project-row repo))
+              ((plist-member project :earlier_count))
+              (id (plist-get project :id)))
+    (let* ((buffer (current-buffer))
+           (page (gethash repo bndos-task--earlier-pages))
+           (cursor (and more (plist-get page :next))))
+      (when (and (not (plist-get page :loading))
+                 (if more cursor (or (not page) (plist-get page :problem))))
+        (let ((request (list :loading t :rows (plist-get page :rows) :next cursor)))
+          (puthash repo request bndos-task--earlier-pages)
+          (bndos-task-api-request
+           "GET" (bndos-task-dashboard-data-project-path
+                  id (concat "/earlier" (when cursor (concat "?after=" (bndos-task-api-segment cursor)))))
+           nil :callback
+           (lambda (value problem)
+             (when (buffer-live-p buffer)
+               (with-current-buffer buffer
+                 (when (and bndos-task--earlier-pages
+                            (eq request (gethash repo bndos-task--earlier-pages)))
+                   (puthash repo
+                            (if problem
+                                (list :rows (plist-get page :rows) :next cursor :problem problem)
+                              (list :rows (seq-uniq
+                                           (append (plist-get page :rows)
+                                                   (mapcar (lambda (task)
+                                                             (bndos-task--row
+                                                              (bndos-task-dashboard-data-task task)))
+                                                           (plist-get value :tasks)))
+                                           (lambda (a b) (equal (plist-get a :key) (plist-get b :key))))
+                                    :next (plist-get value :next_cursor)))
+                            bndos-task--earlier-pages)
+                   (bndos-task--schedule-view t)))))))))))
+
+(defun bndos-task--fetch-details (key)
+  (let ((task (bndos-task-store-peek key))
+        (buffer (current-buffer)))
+    (when (and (hash-table-p bndos-task--view-source) (not (plist-get task :compact)))
+      (puthash key (list :task task) bndos-task--task-details))
+    (when (and (plist-get task :compact) (not (gethash key bndos-task--task-details)))
+      (let ((request (list :loading t)))
+        (puthash key request bndos-task--task-details)
+        (bndos-task-api-request
+         "GET" (bndos-task-dashboard-data-detail-path task) nil
+         :callback (lambda (value problem)
+                     (when (buffer-live-p buffer)
+                       (with-current-buffer buffer
+                         (when (and bndos-task--task-details
+                                    (eq request (gethash key bndos-task--task-details)))
+                           (puthash key (list :task value :problem problem) bndos-task--task-details)
+                           (bndos-task--schedule-view t))))))))))
+
 (define-advice magit-section-cache-visibility (:after (&optional section) bndos-task-lazy-fold)
   (when (and section (derived-mode-p 'bndos-task-dashboard-mode)
              (memq (oref section type)
                    '(bndos-task bndos-earlier bndos-project bndos-attention bndos-sessions)))
+    (pcase (oref section type)
+      ('bndos-earlier
+       (unless (oref section hidden) (bndos-task--fetch-earlier (oref section value))))
+      ('bndos-task
+       (if (oref section hidden)
+           (remhash (oref section value) bndos-task--task-details)
+         (bndos-task--fetch-details (oref section value)))))
     (bndos-task--schedule-view t)))
 
 (defun bndos-task--print (&optional interruptible)
@@ -995,6 +1119,14 @@ opens unseen for it.  In a pr-review buffer, its own tree."
       (set-window-point window (bndos-task--restore-position point))
       (set-window-start window (bndos-task--restore-position start) t))
     (set-buffer-modified-p nil))
+  (when (hash-table-p bndos-task--view-source)
+    (dolist (group (oref magit-root-section children))
+      (when-let* ((earlier (seq-find (lambda (section) (eq (oref section type) 'bndos-earlier))
+                                     (oref group children)))
+                  ((not (oref earlier hidden)))
+                  (repo (oref earlier value))
+                  ((not (gethash repo bndos-task--earlier-pages))))
+        (bndos-task--fetch-earlier repo))))
   (run-hooks 'bndos-task-dashboard-render-hook))
 
 (defun bndos-task--heading-position (key &optional property)
@@ -1026,9 +1158,21 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     path))
 
 (defun bndos-task--apply-view (snapshot)
-  (unless (eq snapshot bndos-task--view-snapshot)
-    (setq bndos-task--view-snapshot snapshot
-          bndos-task--rows (bndos-task--rows-from-snapshot snapshot))))
+  (unless (eq snapshot bndos-task--view-source)
+    (let ((old bndos-task--view-snapshot)
+          (groups (bndos-task-dashboard-data-groups snapshot)))
+      (setq bndos-task--view-source snapshot
+            bndos-task--view-snapshot groups
+            bndos-task--rows (bndos-task--rows-from-snapshot groups)
+            bndos-task--view-sessions (when (hash-table-p snapshot)
+                                        (bndos-task-dashboard-data-sessions snapshot)))
+      (when (hash-table-p snapshot)
+        (dolist (group old)
+          (let* ((project (plist-get group :project))
+                 (repo (file-name-as-directory (plist-get project :repo)))
+                 (count (plist-get (bndos-task--project-row repo) :earlier_count)))
+            (unless (equal count (plist-get project :earlier_count))
+              (remhash repo bndos-task--earlier-pages))))))))
 
 (defun bndos-task-dashboard-accept-view (snapshot)
   "Apply SNAPSHOT immediately when opening the dashboard."
@@ -1045,9 +1189,12 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   (bndos-task--schedule-view))
 
 (defun bndos-task--show-sessions ()
-  (run-hook-with-args 'bndos-task-dashboard-snapshot-hook bndos-task--snapshot bndos-task--sessions)
-  (dolist (buffer (bndos-task--dashboard-buffers))
-    (with-current-buffer buffer (bndos-task--schedule-view))))
+  (if (hash-table-p bndos-task--snapshot)
+      (run-hook-with-args 'bndos-task-dashboard-snapshot-hook nil
+                          (bndos-task-dashboard-data-sessions bndos-task--snapshot))
+    (run-hook-with-args 'bndos-task-dashboard-snapshot-hook bndos-task--snapshot bndos-task--sessions)
+    (dolist (buffer (bndos-task--dashboard-buffers))
+      (with-current-buffer buffer (bndos-task--schedule-view)))))
 
 (defun bndos-task-dashboard-accept-snapshot (snapshot)
   "Accept the global SNAPSHOT for the all-projects view and permission watcher."
@@ -1062,7 +1209,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   (let ((buffer (current-buffer))
         (revision (cl-incf bndos-task--revision)))
     (bndos-task-api-request
-     "GET" (bndos-task--dashboard-path "/v1/dashboard" bndos-task--project) nil
+     "GET" (bndos-task--dashboard-path "/v1/dashboard" bndos-task--project) nil :native t
      :callback (lambda (snapshot problem)
                  (when (buffer-live-p buffer)
                    (with-current-buffer buffer
@@ -1072,8 +1219,11 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                               (setq bndos-task--problem problem)
                               (bndos-task--schedule-view))
                              (bndos-task--project (bndos-task-dashboard-queue-view snapshot))
-                             (t (bndos-task-dashboard-accept-snapshot snapshot)))))))))
-  (when sessions (bndos-task-dashboard-refresh-sessions)))
+                             (t (bndos-task-dashboard-accept-snapshot
+                                 (if (vectorp snapshot) (bndos-task-dashboard-data-plist snapshot)
+                                   snapshot))))))))))
+  (when (and sessions (not (hash-table-p bndos-task--snapshot)))
+    (bndos-task-dashboard-refresh-sessions)))
 
 (defun bndos-task-dashboard-refresh-sessions ()
   (bndos-task-api-request
@@ -1196,9 +1346,12 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 
 
 (defun bndos-task--session-at-point ()
-  (or (get-text-property (line-beginning-position) 'bndos-task-session)
+  (or (when-let* ((row (get-text-property (line-beginning-position) 'bndos-task-session)))
+        (or (seq-find (lambda (session) (equal (plist-get session :id) (plist-get row :id)))
+                      bndos-task--view-sessions)
+            row))
       (when-let* ((key (bndos-task--key-at-point-or-nil)))
-        (plist-get (bndos-task-store-row key) :session))))
+        (plist-get (bndos-task-store-peek key) :session))))
 
 (defun bndos/task-dashboard-agent ()
   "Attach agent-shell to the selected session."
@@ -1274,7 +1427,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   (interactive)
   (let* ((path (bndos-task--dashboard-path "/v1/dashboard"
                                            (or bndos-task--project bndos-task--filter-project)))
-         (rows (bndos-task--rows-from-snapshot (bndos-task-api-request "GET" path)))
+         (rows (bndos-task--rows-from-snapshot (bndos-task-api-request "GET" path nil :native t)))
          (choices (cl-loop for row in rows unless (plist-get row :earlier)
                            collect (cons (format "%s · %s"
                                                  (bndos-task--row-branch row)

@@ -85,6 +85,11 @@ open the side preview. It switches canvases when point settles on a
 different session. Use =C-x o= to enter the preview and =q= to close it.
 =M-x bndos/task-canvas= opens a canvas by session ID.
 
+The dashboard follows compact, revisioned updates and reconnects for a
+fresh snapshot if a revision is missed. Use =TAB= to load task details
+or the first page of a project's earlier tasks. The earlier section
+offers a control to fetch the next page.
+
 The canvas header identifies its task or standalone session and shows
 the harness, state, and last activity. From the canvas, =v= opens its
 agent shell, =R= opens its review, and =D= visits its dashboard row.

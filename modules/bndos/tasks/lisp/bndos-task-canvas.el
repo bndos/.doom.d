@@ -35,7 +35,7 @@
   (let* ((session bndos-task-canvas--info)
          (original bndos-task-canvas--task)
          (latest (when-let* ((key (plist-get original :id)))
-                   (ignore-error user-error (bndos-task-store-row key))))
+                   (ignore-error user-error (bndos-task-store-peek key))))
          (task (if (equal (plist-get latest :session_id) bndos-task-canvas--session)
                    latest original))
          (branch (and (plist-get task :branch) (bndos-task-view-line (plist-get task :branch))))
@@ -106,11 +106,12 @@
   (let ((buffer (current-buffer))
         (id bndos-task-canvas--session))
     (bndos-task-api-request
-     "GET" "/v1/dashboard" nil
+     "GET" "/v1/dashboard" nil :native t
      :callback
      (lambda (snapshot problem)
        (when (and (not problem) (buffer-live-p buffer))
          (with-current-buffer buffer
+           (setq snapshot (bndos-task-dashboard-data-groups snapshot))
            (unless bndos-task-canvas--task
              (setq bndos-task-canvas--task
                    (cl-loop for group in snapshot
@@ -547,6 +548,7 @@ PREVIEW means a new buffer can be reclaimed when it leaves the preview pane."
          (source (window-parameter (selected-window) 'bndos-task-canvas-source))
          (find-row (lambda ()
                      (or (and key (bndos-task--heading-position key))
+                         (bndos-task--heading-position id 'bndos-task-bound-session-id)
                          (bndos-task--heading-position id 'bndos-task-session-id))))
          (existing (seq-find (lambda (buffer)
                                (and buffer (with-current-buffer buffer (funcall find-row))))
@@ -564,7 +566,9 @@ PREVIEW means a new buffer can be reclaimed when it leaves the preview pane."
       (setq-local bndos-task--filter-project nil
                   bndos-task--hide-gone nil)
       (setq bndos-task--sessions (bndos-task-api-request "GET" "/v1/sessions"))
-      (bndos-task-dashboard-accept-snapshot (bndos-task-api-request "GET" "/v1/dashboard"))
+      (let ((snapshot (bndos-task-api-request "GET" "/v1/dashboard" nil :native t)))
+        (bndos-task-dashboard-accept-snapshot
+         (if (vectorp snapshot) (bndos-task-dashboard-data-plist snapshot) snapshot)))
       (bndos-task--flush-view)))
     (goto-char (or (funcall find-row)
                    (bndos-task-canvas--reveal-dashboard-row key id project)
@@ -605,9 +609,10 @@ PREVIEW means a new buffer can be reclaimed when it leaves the preview pane."
          (id (plist-get session :id))
          (key (bndos-task--key-at-point-or-nil))
          (project (or bndos-task--project (bndos-task--project-at-point)
-                      (and session (bndos-task-canvas--project-for session bndos-task--snapshot))))
+                      (and session (bndos-task-canvas--project-for
+                                    session (bndos-task-dashboard-data-groups bndos-task--snapshot)))))
          (buffer (if id
-                     (bndos-task-canvas-buffer id session (and key (bndos-task-store-row key)) project t)
+                     (bndos-task-canvas-buffer id session (and key (bndos-task-store-peek key)) project t)
                    (get-buffer-create " *Scindo canvas preview*")))
          (previous bndos-task-canvas--preview-buffer)
          (other (get-window-with-predicate
