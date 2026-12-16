@@ -13,6 +13,7 @@
 (declare-function projectile-project-root "ext:projectile")
 (declare-function bndos-task-watch-mode "bndos-task-watch")
 (declare-function bndos-task-watch-project "bndos-task-watch")
+(autoload 'bndos-task-canvas-preview "bndos-task-canvas")
 (declare-function persp-add-buffer "ext:persp-mode")
 (declare-function get-current-persp "ext:persp-mode")
 (defvar persp-mode)
@@ -504,21 +505,32 @@ opens unseen for it.  In a pr-review buffer, its own tree."
           (format-time-string (if today "%H:%M" "%b %d") date))
       (error nil))))
 
+(defun bndos-task--session-display (session task &optional branch-state)
+  "Return SESSION's dashboard harness, status and activity, with TASK defaults."
+  (let* ((harness (or (plist-get session :harness) (plist-get task :agent)))
+         (chip (if branch-state
+                   (cons (if (equal branch-state "kept") "Kept" "Deleted") 'shadow)
+                 (bndos-task--chip (or (plist-get session :state) (plist-get task :state))
+                                   (plist-get task :done)))))
+    (list :harness harness
+          :harness-name (pcase harness
+                          ((or "codex" "codex-acp") "Codex")
+                          ("claude-agent-acp" "Claude")
+                          (_ harness))
+          :chip chip
+          :activity (or (plist-get session :updated_at) (plist-get task :last_turn_ended_at)))))
+
 (defun bndos-task--view-columns (widths lead session &optional row)
   (pcase-let* ((`(,_branch ,title ,harness ,state) widths)
-               (task (bndos-task-get row :record :scindo))
+               (info (bndos-task--session-display
+                      session (bndos-task-get row :record :scindo)
+                      (when (plist-get row :missing) (plist-get row :branch-state))))
                (`(,label . ,face)
-                (if (plist-get row :missing)
-                    (cons (if (equal (plist-get row :branch-state) "kept") "Kept" "Deleted") 'shadow)
-                  (bndos-task--chip (or (plist-get session :state) (plist-get task :state))
-                                    (plist-get task :done))))
-               (harness-id (or (plist-get session :harness) (plist-get task :agent)))
-               (harness-name (pcase harness-id
-                               ((or "codex" "codex-acp") "Codex")
-                               ("claude-agent-acp" "Claude")
-                               (_ harness-id)))
+                (plist-get info :chip))
+               (harness-id (plist-get info :harness))
+               (harness-name (plist-get info :harness-name))
                (chip (concat " " label " "))
-               (activity (or (plist-get session :updated_at) (plist-get task :last_turn_ended_at))))
+               (activity (plist-get info :activity)))
     (vui-fragment
      lead (vui-space 2)
      (bndos-task--cell (or (plist-get session :title) (plist-get session :id)) title)
@@ -1024,11 +1036,9 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (bndos-task-agent-open (bndos-task--key-at-point))))
 
 (defun bndos/task-dashboard-canvas ()
-  "Open the canvas of the selected session."
+  "Show the selected session's canvas beside this dashboard."
   (interactive)
-  (let ((id (plist-get (bndos-task--session-at-point) :id)))
-    (unless id (user-error "No session on this line"))
-    (bndos/task-canvas id)))
+  (bndos-task-canvas-preview))
 
 (defun bndos/task-dashboard-permission ()
   "Answer the selected session's current permission request."
