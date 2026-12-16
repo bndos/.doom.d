@@ -1,9 +1,7 @@
 ;;; bndos/tasks/config.el -*- lexical-binding: t; -*-
 
-;; Parallel coding tasks: worktrees from worktrunk, agents as Hydra ACP
-;; sessions (bin/bndos-task) that agent-shell attaches to, reviews in
-;; diff-review.  Needs the git module
-;; (diff-review), the ai module (agent-shell) and hydra-acp on PATH.
+;; Scindo manages worktrees and sessions, with diff-review and agent-shell
+;; providing their Emacs views.
 
 (add-load-path! "lisp")
 
@@ -17,7 +15,8 @@
 (use-package! bndos-task-dashboard
   :commands (bndos/task-dashboard bndos/task-select bndos/task-start bndos/task-review-here
              bndos/task-review-tree
-             bndos/task-agent-here bndos/task-adopt bndos/task-set-parent bndos/task-add-project))
+             bndos/task-agent-here bndos/task-adopt bndos/task-set-parent bndos/task-add-project
+             bndos/task-project-config bndos/task-session-config bndos/task-teardown))
 
 ;; Tells of an agent waiting for a permission when no shell here shows it.
 (use-package! bndos-task-watch
@@ -34,7 +33,10 @@
        :desc "Agent of this tree" "a" #'bndos/task-agent-here
        :desc "Adopt a conversation" "i" #'bndos/task-adopt
        :desc "Set parent branch"  "b" #'bndos/task-set-parent
-       :desc "Add project"        "p" #'bndos/task-add-project))
+       :desc "Add project"        "p" #'bndos/task-add-project
+       :desc "Project session defaults" "P" #'bndos/task-project-config
+       :desc "Task session defaults" "c" #'bndos/task-session-config
+       :desc "Teardown task" "x" #'bndos/task-teardown))
 
 ;; The dashboard is a read-only UI in evil's normal state, like magit's.  A
 ;; task's review is diff-review's (its overview and sidebar start in normal
@@ -54,4 +56,6 @@
       :n "i"     #'bndos/task-dashboard-instruct
       :n "+"     #'bndos/task-start
       :n "x"     #'bndos/task-dashboard-forget
+      :n "!"     #'bndos/task-dashboard-permission
+      :n "X"     #'bndos/task-teardown
       :n "w"     #'bndos/task-dashboard-restore)

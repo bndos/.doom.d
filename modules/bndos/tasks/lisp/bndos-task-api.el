@@ -69,19 +69,24 @@
   (list "--disable" "--silent" "--show-error" "--noproxy" "*" "--connect-timeout" "3"
         "--config" "-" "--request" method "--url" (bndos-task-api--url path)))
 
-(defun bndos-task-api--decode (raw status)
+(defun bndos-task-api--decode (raw status &optional native)
   (unless (and (equal status 0) (string-match "\n\\([0-9][0-9][0-9]\\)\\'" raw))
     (user-error "Scindo request failed to reach the manager (curl %s)" status))
   (let* ((code (string-to-number (match-string 1 raw)))
          (body (substring raw 0 (match-beginning 0)))
          (value (unless (string-empty-p body)
-                  (json-parse-string body :object-type 'plist :array-type 'list
-                                     :null-object nil :false-object nil))))
+                  (cond ((and (eq native 'ndjson) (<= 200 code 299))
+                         (mapcar (lambda (line) (json-parse-string line :object-type 'plist))
+                                 (split-string body "\n" t)))
+                        ((eq native t) (json-parse-string body :null-object nil))
+                        (t (json-parse-string body :object-type 'plist :array-type 'list
+                                              :null-object nil :false-object nil))))))
     (unless (<= 200 code 299)
-      (user-error "Scindo HTTP %d: %s" code (or (plist-get value :error) body)))
+      (user-error "Scindo HTTP %d: %s" code (or (if (eq native t) (and (hash-table-p value) (gethash "error" value))
+                                (plist-get value :error)) body)))
     value))
 
-(cl-defun bndos-task-api-request (method path &optional body &key headers callback)
+(cl-defun bndos-task-api-request (method path &optional body &key headers callback native)
   "Request JSON at PATH using METHOD and BODY.
 With CALLBACK, call it asynchronously with (VALUE ERROR)."
   (let ((args (append (bndos-task-api--args method path)
@@ -98,7 +103,7 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
              :callback (lambda (result)
                          (condition-case err
                              (setq value (bndos-task-api--decode (plist-get result :stdout)
-                                                                 (plist-get result :exit)))
+                                                                 (plist-get result :exit) native))
                            (error (setq problem (error-message-string err))))
                          (funcall callback value problem)))))
       (with-temp-buffer
@@ -107,15 +112,15 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
                (coding-system-for-read 'utf-8-unix)
                (status (apply #'call-process-region (point-min) (point-max)
                               "curl" t '(t nil) nil args)))
-          (bndos-task-api--decode (buffer-string) status))))))
+          (bndos-task-api--decode (buffer-string) status native))))))
 
 (defun bndos-task-api-project (action repo &rest fields)
   (bndos-task-api-request "POST" "/v1/projects/operations"
                           (append (list :action action :repo repo) fields)))
 
-(defun bndos-task-api-review (repo operation &optional pr)
+(defun bndos-task-api-review (repo operation &optional pr native)
   (bndos-task-api-request "POST" "/v1/projects/review"
-                          (list :repo repo :pr pr :operation operation)))
+                          (list :repo repo :pr pr :operation operation) :native native))
 
 (defun bndos-task-api-segment (value)
   (url-hexify-string value))
