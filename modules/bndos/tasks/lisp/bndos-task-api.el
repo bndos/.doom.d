@@ -1,0 +1,160 @@
+;;; bndos-task-api.el --- Scindo session manager transport -*- lexical-binding: t; -*-
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'url-parse)
+(require 'url-util)
+(require 'bndos-proc)
+
+(defgroup bndos-task nil
+  "Worktrees, sessions and reviews."
+  :group 'tools)
+
+(defcustom bndos-task-service-url
+  (or (getenv "SCINDO_SESSIONS_URL") "http://127.0.0.1:7358")
+  "Loopback URL of the Scindo session manager."
+  :type 'string)
+
+(defcustom bndos-task-service-state-directory
+  (or (getenv "SCINDO_SESSIONS_DIR") "~/.scindo/sessions")
+  "Directory containing the local manager token."
+  :type 'directory)
+
+(defcustom bndos-task-session-program
+  (expand-file-name "~/.local/bin/scindo-sessions")
+  "Scindo executable used for agent-shell's ACP connection."
+  :type 'file)
+
+(defun bndos-task-api--secret (file)
+  (with-temp-buffer
+    (insert-file-contents-literally file)
+    (let ((value (string-trim (buffer-string))))
+      (unless (and (not (string-empty-p value)) (not (string-match-p "[\r\n\0]" value)))
+        (user-error "Invalid credential in %s" file))
+      value)))
+
+(defun bndos-task-api--url (path)
+  (let ((url (url-generic-parse-url bndos-task-service-url)))
+    (unless (and (equal (url-type url) "http")
+                 (member (url-host url) '("127.0.0.1" "[::1]" "::1" "localhost"))
+                 (not (url-user url))
+                 (member (url-filename url) '("" "/")))
+      (user-error "Scindo needs a loopback HTTP URL"))
+    (concat (string-remove-suffix "/" bndos-task-service-url) path)))
+
+(defun bndos-task-api--config-value (value)
+  "Quote VALUE for curl's stdin configuration."
+  (concat "\"" (replace-regexp-in-string
+                 "[\\\"\r\n\t]" (lambda (s)
+                                    (concat "\\" (pcase s
+                                                    ("\r" "r") ("\n" "n") ("\t" "t")
+                                                    (_ s))))
+                 value t t) "\""))
+
+(defun bndos-task-api--input (body headers)
+  ;; Send secrets and request bodies through stdin, outside process arguments.
+  (concat
+   (mapconcat (lambda (header) (concat "header = " (bndos-task-api--config-value header) "\n"))
+              (cons (concat "Authorization: Bearer "
+                            (bndos-task-api--secret
+                             (expand-file-name "token" bndos-task-service-state-directory)))
+                    headers))
+   (when body
+     (concat "header = \"Content-Type: application/json\"\ndata-binary = "
+             (bndos-task-api--config-value
+              (decode-coding-string (json-serialize body :null-object nil) 'utf-8))
+             "\n"))))
+
+(defun bndos-task-api--args (method path)
+  (list "--disable" "--silent" "--show-error" "--noproxy" "*" "--connect-timeout" "3"
+        "--config" "-" "--request" method "--url" (bndos-task-api--url path)))
+
+(defun bndos-task-api--decode (raw status)
+  (unless (and (equal status 0) (string-match "\n\\([0-9][0-9][0-9]\\)\\'" raw))
+    (user-error "Scindo request failed to reach the manager (curl %s)" status))
+  (let* ((code (string-to-number (match-string 1 raw)))
+         (body (substring raw 0 (match-beginning 0)))
+         (value (unless (string-empty-p body)
+                  (json-parse-string body :object-type 'plist :array-type 'list
+                                     :null-object nil :false-object nil))))
+    (unless (<= 200 code 299)
+      (user-error "Scindo HTTP %d: %s" code (or (plist-get value :error) body)))
+    value))
+
+(cl-defun bndos-task-api-request (method path &optional body &key headers callback)
+  "Request JSON at PATH using METHOD and BODY.
+With CALLBACK, call it asynchronously with (VALUE ERROR)."
+  (let ((args (append (bndos-task-api--args method path)
+                      '("--max-time" "45" "--write-out" "\n%{http_code}")))
+        (input (bndos-task-api--input body headers))
+        (default-directory temporary-file-directory))
+    (if callback
+        (let (value problem)
+          ;; The subprocess logger may log responses. Keep authenticated
+          ;; responses and agent text out of it.
+          (let ((bndos-proc-debug nil))
+            (bndos-proc-run
+             "curl" args :stdin input
+             :callback (lambda (result)
+                         (condition-case err
+                             (setq value (bndos-task-api--decode (plist-get result :stdout)
+                                                                 (plist-get result :exit)))
+                           (error (setq problem (error-message-string err))))
+                         (funcall callback value problem)))))
+      (with-temp-buffer
+        (insert input)
+        (let* ((coding-system-for-write 'utf-8-unix)
+               (coding-system-for-read 'utf-8-unix)
+               (status (apply #'call-process-region (point-min) (point-max)
+                              "curl" t '(t nil) nil args)))
+          (bndos-task-api--decode (buffer-string) status))))))
+
+(defun bndos-task-api-project (action repo &rest fields)
+  (bndos-task-api-request "POST" "/v1/projects/operations"
+                          (append (list :action action :repo repo) fields)))
+
+(defun bndos-task-api-review (repo operation &optional pr)
+  (bndos-task-api-request "POST" "/v1/projects/review"
+                          (list :repo repo :pr pr :operation operation)))
+
+(defun bndos-task-api-segment (value)
+  (url-hexify-string value))
+
+(defun bndos-task-api-follow (path receive disconnected)
+  "Connect to the SSE resource PATH and pass each JSON event to RECEIVE.
+DISCONNECTED runs when the stream closes.  The caller owns reconnection."
+  (let ((args (bndos-task-api--args "GET" path))
+        (input (bndos-task-api--input nil '("Accept: text/event-stream")))
+        (default-directory temporary-file-directory)
+        (pending "")
+        data process)
+    (setq process
+          (make-process
+           :name "scindo-events" :command (append (list "curl") args
+                                                 '("--no-buffer" "--fail" "--speed-limit" "1" "--speed-time" "45"))
+           :connection-type 'pipe :coding 'utf-8-unix :noquery t :stderr nil
+           :filter
+           (lambda (_ chunk)
+             (setq pending (concat pending chunk))
+             (while (string-match "\n" pending)
+               (let* ((end (match-end 0))
+                      (line (string-remove-suffix "\r" (substring pending 0 (1- end)))))
+                 (setq pending (substring pending end))
+                 (cond
+                  ((string-prefix-p "data:" line)
+                   (push (string-remove-prefix " " (substring line 5)) data))
+                  ((and (string-empty-p line) data)
+                   (let ((payload (string-join (nreverse data) "\n")))
+                     (setq data nil)
+                     (condition-case err
+                         (funcall receive
+                                  (json-parse-string payload :object-type 'plist :array-type 'list
+                                                     :null-object nil :false-object nil))
+                       (error (message "Scindo event: %s" (error-message-string err))))))))))
+           :sentinel (lambda (proc _)
+                       (unless (process-live-p proc) (funcall disconnected proc)))))
+    (process-send-string process input)
+    (process-send-eof process)
+    process))
+
+(provide 'bndos-task-api)
