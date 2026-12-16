@@ -412,7 +412,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 
 \\{bndos-task-dashboard-mode-map}"
   :interactive nil
-  (setq-local truncate-lines t)
+  (setq-local truncate-lines t
+              line-spacing 0.12)
   (setq-local magit-section-preserve-visibility t)
   (setq-local magit-section-cache-visibility t)
   (add-hook 'window-configuration-change-hook #'bndos-task--resize-view nil t)
@@ -625,7 +626,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defun bndos-task--view-column-headings (widths)
   (pcase-let ((`(,branch ,title ,harness ,state) widths))
     (vui-fragment
-     (bndos-task--cell "    Branch" branch 'shadow) (vui-space 2)
+     (vui-text (bndos-task--pad-cell "    Branch" branch) :face 'shadow) (vui-space 2)
      (bndos-task--cell "Session" title 'shadow) (vui-space 2)
      (bndos-task--cell "Harness" harness 'shadow) (vui-space 2)
      (bndos-task--cell "State" state 'shadow) (vui-space 2)
@@ -709,7 +710,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                        harness-width 12)))
     (vui-fragment
      (vui-newline)
-     (vui-text "  Sessions" :face 'bndos-task-view-title) (vui-newline)
+     (vui-space 2) (vui-text "Sessions" :face 'bndos-task-view-title) (vui-newline)
      (vui-text (concat "  " (if repo (file-name-nondirectory (directory-file-name repo))
                              "All projects")) :face 'shadow)
      (vui-newline) (vui-newline)
@@ -735,6 +736,15 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 
 (vui-defcomponent bndos-task-view (tree)
   :render tree)
+
+(defun bndos-task--view-fontify ()
+  ;; Magit's font-lock clears the face property on redisplay. Preserve the
+  ;; faces rendered by VUI using the same property as Magit's own faces.
+  (cl-loop for pos = (point-min) then next
+           while (< pos (point-max))
+           for next = (next-single-property-change pos 'face nil (point-max))
+           for face = (if (button-at pos) 'bndos-task-view-action (get-text-property pos 'face))
+           when face do (put-text-property pos next 'font-lock-face face)))
 
 (defun bndos-task--view-sections ()
   "Attach the folding and navigation tree to the rendered VUI headings."
@@ -786,6 +796,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
           bndos-task--view-instance
           (vui-mount-inline (vui-component 'bndos-task-view
                                          :tree (bndos-task--view-tree bndos-task--view-width))))
+    (bndos-task--view-fontify)
     (bndos-task--view-sections)
     (magit-section-show magit-root-section)
     (goto-char (bndos-task--restore-position position))
@@ -795,7 +806,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (setq header-line-format
           (if bndos-task--problem
               (propertize (concat " " bndos-task--problem) 'face 'warning)
-            "  RET review/project   TAB details   v agent   ! permission   + start   F gone   S sort   g r refresh"))
+            (propertize "  RET review/project   TAB details   v agent   ! permission   + start   F gone   S sort   g r refresh"
+                        'face 'shadow)))
     (set-buffer-modified-p nil)))
 
 (defun bndos-task--heading-position (key &optional property)

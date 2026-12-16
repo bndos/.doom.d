@@ -90,6 +90,9 @@
             (goto-char release)
             (should (equal (bndos-task--project-at-point) gateway))
             (should (looking-at "    └─ release +Gateway release +Codex +Working"))
+            (save-excursion
+              (search-forward "Working")
+              (should (eq (get-text-property (1- (point)) 'font-lock-face) 'bndos-task-view-working)))
             (let ((session-column (save-excursion (search-forward "Gateway release")
                                                   (- (current-column) (length "Gateway release")))))
               (goto-char retry)
