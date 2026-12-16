@@ -272,6 +272,25 @@
                         "{\"revision\":0,\"dashboard\":{\"projects\":{},\"tasks\":{},\"sessions\":{}}}"))
       (should (= 0 (hash-table-count (gethash "tasks" (car accepted))))))))
 
+(ert-deftest bndos-dashboard-compact-distinguishes-earlier-only-projects ()
+  (let* ((bndos-task--snapshot nil)
+         (snapshot (json-parse-string
+                    "{\"projects\":{\"doom\":{\"id\":\"doom\",\"repo\":\"/doom\",\"earlier_count\":5},\"empty\":{\"id\":\"empty\",\"repo\":\"/empty\",\"earlier_count\":0}},\"tasks\":{},\"sessions\":{}}")))
+    (with-temp-buffer
+      (bndos-task-dashboard-mode)
+      (bndos-task-dashboard-accept-view snapshot)
+      (goto-char (point-min))
+      (should (re-search-forward "doom  0 active · 5 earlier\n    No active tasks" nil t))
+      (should-not (string-search "No sessions or tasks yet" (buffer-string)))
+      (let ((project (magit-get-section '((bndos-project . "/doom/") (bndos-task-root)))))
+        (magit-section-show project)
+        (bndos-task--flush-view)
+        (should (magit-get-section '((bndos-earlier . "/doom/") (bndos-project . "/doom/")
+                                     (bndos-task-root)))))
+      (setq bndos-task--filter-project "/empty/")
+      (bndos-task--print)
+      (should (string-search "No sessions or tasks yet" (buffer-string))))))
+
 (ert-deftest bndos-dashboard-compact-loads-earlier-pages-and-details-on-expand ()
   (let ((bndos-task--snapshot nil)
         (bndos-task-store--rows (make-hash-table :test #'equal))
