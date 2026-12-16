@@ -346,6 +346,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   "RET"     #'bndos/task-dashboard-review
   "o"       #'bndos/task-dashboard-workspace
   "v"       #'bndos/task-dashboard-agent
+  "c"       #'bndos/task-dashboard-canvas
   "i"       #'bndos/task-dashboard-instruct
   "+"       #'bndos/task-start
   "x"       #'bndos/task-dashboard-forget
@@ -712,8 +713,15 @@ When called from inside a project, show only that project's tasks."
   "Attach agent-shell to the selected session."
   (interactive)
   (if-let* ((session (get-text-property (line-beginning-position) 'bndos-task-session)))
-      (pop-to-buffer (bndos-task-agent-attach (plist-get session :id) (plist-get session :cwd)))
+      (bndos-task-agent-show (plist-get session :id) (plist-get session :cwd))
     (bndos-task-agent-open (bndos-task--key-at-point))))
+
+(defun bndos/task-dashboard-canvas ()
+  "Open the canvas of the selected session."
+  (interactive)
+  (let ((id (plist-get (bndos-task--session-at-point) :id)))
+    (unless id (user-error "No session on this line"))
+    (bndos/task-canvas id)))
 
 (defun bndos/task-dashboard-permission ()
   "Answer the selected session's current permission request."

@@ -52,6 +52,7 @@
       :n "q"     #'quit-window
       :n "g r"   #'bndos/task-dashboard-refresh
       :n "v"     #'bndos/task-dashboard-agent
+      :n "c"     #'bndos/task-dashboard-canvas
       :n "o"     #'bndos/task-dashboard-workspace
       :n "i"     #'bndos/task-dashboard-instruct
       :n "+"     #'bndos/task-start

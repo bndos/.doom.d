@@ -125,9 +125,10 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
 (defun bndos-task-api-segment (value)
   (url-hexify-string value))
 
-(defun bndos-task-api-follow (path receive disconnected)
+(defun bndos-task-api-follow (path receive disconnected &optional native)
   "Connect to the SSE resource PATH and pass each JSON event to RECEIVE.
-DISCONNECTED runs when the stream closes.  The caller owns reconnection."
+DISCONNECTED runs when the stream closes.  The caller owns reconnection.
+With NATIVE, keep JSON objects, arrays, and booleans distinct."
   (let ((args (bndos-task-api--args "GET" path))
         (input (bndos-task-api--input nil '("Accept: text/event-stream")))
         (default-directory temporary-file-directory)
@@ -153,8 +154,10 @@ DISCONNECTED runs when the stream closes.  The caller owns reconnection."
                      (setq data nil)
                      (condition-case err
                          (funcall receive
-                                  (json-parse-string payload :object-type 'plist :array-type 'list
-                                                     :null-object nil :false-object nil))
+                                  (if native
+                                      (json-parse-string payload :null-object nil)
+                                    (json-parse-string payload :object-type 'plist :array-type 'list
+                                                       :null-object nil :false-object nil)))
                        (error (message "Scindo event: %s" (error-message-string err))))))))))
            :sentinel (lambda (proc _)
                        (unless (process-live-p proc) (funcall disconnected proc)))))
