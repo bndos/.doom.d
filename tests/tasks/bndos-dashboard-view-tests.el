@@ -12,6 +12,17 @@
   (cl-letf (((symbol-function 'bndos-task-store-common-dir) #'ignore))
     (bndos-task-dashboard-accept-view snapshot)))
 
+(ert-deftest bndos-dashboard-event-filter-assembles-split-lines ()
+  (let* ((body (make-string 65536 ?x))
+         (event (concat "data: {\"title\":\"" body "\",\r\ndata: \"active\":true}\r\n\r\n"))
+         snapshots
+         (filter (bndos-task-api--event-filter (lambda (value) (push value snapshots)) nil)))
+    (cl-loop for start from 0 below (length event) by 131
+             do (funcall filter nil (substring event start (min (length event) (+ start 131)))))
+    (funcall filter nil ": heartbeat\r\n\r\ndata: []\r\n\r")
+    (funcall filter nil "\ndata: {}\n\n")
+    (should (equal (nreverse snapshots) (list (list :title body :active t) nil nil)))))
+
 (ert-deftest bndos-dashboard-view-attention-and-answers ()
   (let* ((repo "/gateway/")
          (permission '(:id "edit" :tool_call (:title "Upload release notes")

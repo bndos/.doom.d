@@ -125,6 +125,35 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
 (defun bndos-task-api-segment (value)
   (url-hexify-string value))
 
+(defun bndos-task-api--event-filter (receive native)
+  "Return an SSE process filter that decodes events for RECEIVE."
+  (let (line-parts data)
+    (lambda (_ chunk)
+      (let ((start 0)
+            end)
+        (while (setq end (string-search "\n" chunk start))
+          (push (substring chunk start end) line-parts)
+          (setq start (1+ end))
+          ;; A dashboard data line can be over a megabyte. Join its
+          ;; pieces once instead of copying and rescanning it per read.
+          (let ((line (string-remove-suffix "\r" (string-join (nreverse line-parts)))))
+            (setq line-parts nil)
+            (cond
+             ((string-prefix-p "data:" line)
+              (push (substring line (if (string-prefix-p "data: " line) 6 5)) data))
+             ((and (string-empty-p line) data)
+              (let ((payload (if (cdr data) (string-join (nreverse data) "\n") (car data))))
+                (setq data nil)
+                (condition-case err
+                    (funcall receive
+                             (if native
+                                 (json-parse-string payload :null-object nil)
+                               (json-parse-string payload :object-type 'plist :array-type 'list
+                                                  :null-object nil :false-object nil)))
+                  (error (message "Scindo event: %s" (error-message-string err)))))))))
+        (when (< start (length chunk))
+          (push (if (zerop start) chunk (substring chunk start)) line-parts))))))
+
 (defun bndos-task-api-follow (path receive disconnected &optional native)
   "Connect to the SSE resource PATH and pass each JSON event to RECEIVE.
 DISCONNECTED runs when the stream closes.  The caller owns reconnection.
@@ -132,33 +161,13 @@ With NATIVE, keep JSON objects, arrays, and booleans distinct."
   (let ((args (bndos-task-api--args "GET" path))
         (input (bndos-task-api--input nil '("Accept: text/event-stream")))
         (default-directory temporary-file-directory)
-        (pending "")
-        data process)
+        process)
     (setq process
           (make-process
            :name "scindo-events" :command (append (list "curl") args
                                                  '("--no-buffer" "--fail" "--speed-limit" "1" "--speed-time" "45"))
            :connection-type 'pipe :coding 'utf-8-unix :noquery t :stderr nil
-           :filter
-           (lambda (_ chunk)
-             (setq pending (concat pending chunk))
-             (while (string-match "\n" pending)
-               (let* ((end (match-end 0))
-                      (line (string-remove-suffix "\r" (substring pending 0 (1- end)))))
-                 (setq pending (substring pending end))
-                 (cond
-                  ((string-prefix-p "data:" line)
-                   (push (string-remove-prefix " " (substring line 5)) data))
-                  ((and (string-empty-p line) data)
-                   (let ((payload (string-join (nreverse data) "\n")))
-                     (setq data nil)
-                     (condition-case err
-                         (funcall receive
-                                  (if native
-                                      (json-parse-string payload :null-object nil)
-                                    (json-parse-string payload :object-type 'plist :array-type 'list
-                                                       :null-object nil :false-object nil)))
-                       (error (message "Scindo event: %s" (error-message-string err))))))))))
+           :filter (bndos-task-api--event-filter receive native)
            :sentinel (lambda (proc _)
                        (unless (process-live-p proc) (funcall disconnected proc)))))
     (process-send-string process input)
