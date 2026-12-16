@@ -3,6 +3,11 @@
 (require 'agent-shell)
 (require 'bndos-task-store)
 
+(autoload 'bndos-task-canvas-buffer "bndos-task-canvas")
+(autoload 'bndos/task-canvas "bndos-task-canvas" nil t)
+(defvar agent-ui-system-prompt)
+(defvar-local bndos-task-agent--session-id nil)
+
 (defvar bndos-task-agent--shells (make-hash-table :test #'equal)
   "Agent-shell buffers by managed session ID.")
 
@@ -29,6 +34,14 @@
    :shell-prompt "Scindo> " :shell-prompt-regexp "Scindo> "
    :client-maker
    (lambda (buffer)
+     ;; A user can enable Agent UI globally for their unmanaged shells.
+     ;; The daemon supplies the tools and instructions for this shell.
+     (with-current-buffer buffer
+       (setq-local agent-ui-system-prompt nil
+                   agent-shell-mcp-servers
+                   (seq-remove (lambda (server)
+                                 (equal (alist-get 'name server) "agent-ui"))
+                               (default-value 'agent-shell-mcp-servers))))
      (let ((process-environment (copy-sequence process-environment)))
        (setenv "SCINDO_SESSIONS_TOKEN" nil)
        (agent-shell--make-acp-client
@@ -54,9 +67,25 @@
         (let ((cleanup (lambda (&rest _)
                          (when (eq (gethash id bndos-task-agent--shells) buffer)
                            (remhash id bndos-task-agent--shells)))))
-          (with-current-buffer buffer (add-hook 'kill-buffer-hook cleanup nil t))
+          (with-current-buffer buffer
+            (setq-local bndos-task-agent--session-id id)
+            (add-hook 'kill-buffer-hook cleanup nil t)
+            (use-local-map (copy-keymap (current-local-map)))
+            (keymap-local-set "C-c C-v" #'bndos/task-agent-canvas))
           (agent-shell-subscribe-to :shell-buffer buffer :event 'clean-up :on-event cleanup))
         buffer)))
+
+(defun bndos/task-agent-canvas ()
+  "Open the canvas of the managed agent-shell in this buffer."
+  (interactive)
+  (bndos/task-canvas (or bndos-task-agent--session-id (user-error "No Scindo session in this buffer"))))
+
+(defun bndos-task-agent-show (id directory &optional action)
+  "Show and return the shell for ID in DIRECTORY, with its live canvas below."
+  (prog1 (pop-to-buffer (bndos-task-agent-attach id directory) action)
+    (display-buffer (bndos-task-canvas-buffer id)
+                    '((display-buffer-reuse-window display-buffer-in-direction)
+                      (direction . below) (window-height . 0.4)))))
 
 (defun bndos-task-agent-open (key)
   "Show the managed session for task KEY, offering to start one if needed."
@@ -73,9 +102,9 @@
                                                       :config (make-hash-table :test #'equal))
                           :session_id)))
     (when id
-      (pop-to-buffer (bndos-task-agent-attach id directory)
-                     '((display-buffer-reuse-window display-buffer-in-direction)
-                       (direction . right) (window-width . 0.45))))))
+      (bndos-task-agent-show
+       id directory '((display-buffer-reuse-window display-buffer-in-direction)
+                      (direction . right) (window-width . 0.45))))))
 
 (defun bndos-task-agent-insert (buffer text)
   "Put TEXT in BUFFER's input once its ACP session has initialized."
