@@ -1,0 +1,286 @@
+;;; bndos-scindo-tests.el --- Emacs and a private Scindo daemon -*- lexical-binding: t; -*-
+
+(require 'test-helper)
+(require 'bndos-task-watch)
+
+(setq bndos-task-session-program (getenv "SCINDO_SESSIONS_BIN")
+      bndos-task-forge-approval-file (getenv "BNDOS_TEST_FORGE_APPROVAL"))
+
+(defun bndos-test-scindo-start (repo branch &optional prompt base)
+  (let ((result (bndos-test-await
+                 (lambda (callback)
+                   (bndos-task-start repo branch (or base "main") :prompt prompt :callback callback)))))
+    (when-let* ((problem (plist-get result :error))) (ert-fail problem))
+    result))
+
+(defun bndos-test-scindo-status (id)
+  (bndos-task-api-request "GET" (concat "/v1/sessions/" id)))
+
+(defun bndos-test-scindo-forge (repo branch state &optional base)
+  (with-temp-file (getenv "SCINDO_TEST_FORGE")
+    (insert (json-serialize (list :head (bndos-test-git repo "rev-parse" "HEAD")
+                                  :base (or base (bndos-test-git repo "rev-parse" "main"))
+                                  :branch branch :state state)))))
+
+(ert-deftest bndos-scindo-workflow ()
+  (should-not (executable-find "bndos-task"))
+  (should-not (executable-find "hydra-acp"))
+  (bndos-test-with-repo repo
+    (bndos/task-add-project repo)
+    (bndos-task-api-project
+     "register" repo :defaults '(:mcp_servers (:docs (:transport "http" :url "https://fixture.example/mcp"))))
+    (let* ((task (bndos-test-scindo-start repo "feature" "Écho \"quoted\" \\ path\nsecond line"))
+           (id (plist-get task :session_id))
+           (key (plist-get task :id))
+           (worktree (plist-get task :worktree))
+           (default-directory repo)
+           dash review shell)
+      (unwind-protect
+          (progn
+            (should (file-directory-p worktree))
+            (should (bndos-proc-wait
+                     (lambda () (equal (plist-get (bndos-test-scindo-status id) :state) "idle")) 10))
+            (should (equal (bndos-task-get (bndos-test-scindo-status id) :mcp_servers :docs :transport)
+                           "http"))
+            (bndos/task-dashboard)
+            (setq dash (get-buffer bndos-task-dashboard-buffer))
+            (should (bndos-proc-wait
+                     (lambda () (with-current-buffer dash (bndos-task--heading-position key))) 10))
+            (with-current-buffer dash
+              (goto-char (bndos-task--heading-position key))
+              (bndos/task-dashboard-review)
+              (setq review (bndos-task-review-buffer key)))
+            (should (buffer-live-p review))
+            (bndos-test-scindo-forge worktree "feature" "OPEN")
+            (with-current-buffer review
+              (bndos-review-github-refresh review t))
+            (should (bndos-proc-wait
+                     (lambda () (equal 17 (plist-get (buffer-local-value 'bndos-review-github--state review)
+                                                     :number))) 10))
+            (with-current-buffer review
+              (cl-letf (((symbol-function 'bndos-review-outbox--read-body)
+                         (lambda (&rest _) "A draft from Emacs")))
+                (bndos-review-outbox-comment review))
+              (let* ((store (bndos-review-outbox-store review))
+                     (draft (car (bndos-review-outbox-load store))))
+                (should (equal (plist-get draft :body) "A draft from Emacs"))
+                (should (plist-get draft :revision))
+                (should-not (bndos-review-outbox-change store (plist-get draft :id)
+                                                        (plist-get draft :revision) "Edited in Emacs"))
+                (should (equal (plist-get (car (bndos-review-outbox-load store)) :body) "Edited in Emacs"))))
+            (setq shell (bndos-task-agent-attach id worktree))
+            (should (bndos-proc-wait (lambda () (agent-shell-initialized-p :shell-buffer shell)) 10))
+            (should (equal (agent-shell-session-id :shell-buffer shell) id))
+            (let ((transcript (bndos-task-api-request "GET" (concat "/v1/sessions/" id "/transcript") nil :native 'ndjson)))
+              (should (seq-some (lambda (event)
+                                  (equal (plist-get event :text) "Écho \"quoted\" \\ path\nsecond line"))
+                                transcript)))
+            (agent-shell-insert :text "from Emacs" :submit t :shell-buffer shell)
+            (should (bndos-proc-wait
+                     (lambda () (with-current-buffer shell
+                                  (string-match-p "Echo: from Emacs" (buffer-string)))) 10))
+            (bndos-task-agent-send key "permission")
+            (should (bndos-proc-wait
+                     (lambda () (bndos-task-get (bndos-task-store-row key) :session :pending)) 10))
+            (with-current-buffer dash
+              (goto-char (bndos-task--heading-position key))
+              (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Deny [no]")))
+                (bndos/task-dashboard-permission)))
+            (should (bndos-proc-wait
+                     (lambda () (equal (plist-get (bndos-test-scindo-status id) :state) "idle")) 10)))
+        (bndos-task-watch-mode -1)
+        (dolist (buffer (list shell review dash))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
+
+(ert-deftest bndos-scindo-adopt-and-stack ()
+  (bndos-test-with-repo repo
+    (bndos/task-add-project repo)
+    (let* ((layer (bndos-test-scindo-start repo "layer"))
+           (worktree (bndos-test-worktree repo "top" "layer"))
+           (key (bndos-task-ensure-record (bndos-task--common-dir-sync repo) worktree "top"))
+           (native (car (plist-get (bndos-task-store-operation key "sessions" :harness "stub") :sessions)))
+           (adopted (bndos-task-adopt key "stub" (plist-get native :id))))
+      (should (equal (plist-get adopted :upstream_session_id) (plist-get native :id)))
+      (should (plist-get adopted :session_id))
+      (let ((top (bndos-task-store-operation key "set_parent" :base "layer")))
+        (should (equal (plist-get top :parent_task_id) (plist-get layer :id)))))))
+
+(ert-deftest bndos-scindo-standalone-session-and-review-revisions ()
+  (bndos-test-with-repo repo
+    (let* ((session (bndos-task-api-request "POST" "/v1/sessions" (list :cwd repo :harness "stub")))
+           (id (plist-get session :id))
+           (worktree (bndos-test-worktree repo "review-test" "main"))
+           (key (bndos-task-ensure-record (bndos-task--common-dir-sync repo) worktree "review-test"))
+           (initial (bndos-task-store-review key "local"))
+           (doc (plist-get initial :document)))
+      (should id)
+      (let* ((bndos-task--sessions (bndos-task-api-request "GET" "/v1/sessions"))
+             (bndos-task--snapshot nil)
+             (bndos-task--rows nil))
+        (with-temp-buffer
+          (bndos-task-dashboard-mode)
+          (setq bndos-task--filter-project repo)
+          (bndos-task--print)
+          (goto-char (bndos-task--heading-position id 'bndos-task-session-id))
+          (should (equal (plist-get (bndos-task--session-at-point) :id) id))
+          (bndos-task--print)
+          (should (equal (plist-get (bndos-task--session-at-point) :id) id))))
+      (let* ((saved (bndos-task-store-review key "save_local" :document doc :expected nil))
+             (rev (plist-get saved :revision)))
+        (should rev)
+        (should-error (bndos-task-store-review key "save_local" :document doc :expected nil)
+                      :type 'user-error)))))
+
+
+(ert-deftest bndos-scindo-import-legacy-copy ()
+  (bndos-test-with-repo repo
+    (let* ((worktree (bndos-test-worktree repo "legacy" "main"))
+           (common (bndos-task--common-dir-sync repo))
+           (source (expand-file-name "../legacy-source" repo))
+           (copy (expand-file-name "../legacy-copy" repo))
+           (script (expand-file-name "../../modules/bndos/tasks/bin/import-legacy-projects" bndos-test-dir)))
+      (bndos-test-git repo "config" "branch.legacy.bndos-base" "main")
+      (bndos-test-git repo "config" "branch.legacy.bndos-session" "legacy-session")
+      (bndos-test-write source "projects.json" (json-serialize (vector repo)))
+      (bndos-test-write
+       source "tasks/source.json"
+       (json-serialize (list :repo (list :common-dir common) :worktree (list :path worktree)
+                             :branch "legacy" :key "source"
+                             :threads [(:id "old" :body "Imported comment" :state "open")])))
+      (copy-directory source copy)
+      (cl-labels ((import (mode)
+                    (with-temp-buffer
+                      (should (zerop (call-process script nil t nil mode "--legacy-state" copy)))
+                      (json-parse-string (buffer-string) :object-type 'plist :array-type 'list))))
+        (let ((preview (import "--dry-run")))
+          (should (equal (plist-get preview :status) "planned"))
+          (should (equal (plist-get (car (plist-get preview :projects)) :status) "planned"))
+          (should-not (file-exists-p (expand-file-name "review/legacy.json" common))))
+        (let ((result (import "--apply")))
+          (should (equal (plist-get result :status) "imported"))
+          (should (equal (plist-get (car (plist-get result :projects)) :status) "imported"))
+          (let* ((key (bndos-task-ensure-record common worktree "legacy"))
+                 (row (bndos-task-store-row key))
+                 (record (bndos-task-store-load key)))
+            (should (equal (plist-get row :legacy_session_id) "legacy-session"))
+            (should-not (plist-get row :session_id))
+            (should (equal (bndos-task-get (car (plist-get record :threads)) :body)
+                           "Imported comment"))))))))
+
+(ert-deftest bndos-scindo-preview-apply-and-restore-teardown ()
+  (bndos-test-with-repo repo
+    (let* ((worktree (bndos-test-worktree repo "finished" "main"))
+           (key (bndos-task-ensure-record (bndos-task--common-dir-sync repo) worktree "finished")))
+      (bndos-task-store-operation key "set_parent" :base "main")
+      (bndos-test-scindo-forge worktree "finished" "MERGED")
+      (let ((plan (bndos-task-store-operation key "teardown" :apply :false)))
+        (should (equal (plist-get plan :status) "planned"))
+        (should (file-directory-p worktree)))
+      (bndos-task-store-operation key "teardown" :apply t)
+      (should-not (file-directory-p worktree))
+      (should (equal (bndos-test-git repo "rev-parse" "finished") (bndos-test-git repo "rev-parse" "main")))
+      (let ((restored (bndos-task-store-operation key "restore")))
+        (should (file-directory-p (plist-get restored :worktree)))))))
+
+(defun bndos-test-scindo-cli (status &rest args)
+  (with-temp-buffer
+    (should (eql (apply #'call-process bndos-task-session-program nil '(t nil) nil "task" args)
+                 status))
+    (json-parse-string (buffer-string) :object-type 'plist :array-type 'list)))
+
+(ert-deftest bndos-scindo-leader-cli-exit-contract ()
+  (bndos-test-with-repo repo
+    (let ((started (bndos-test-scindo-cli
+                    2 "start" "--repo" repo "leader" "--base" "main"
+                    "--prompt" "permission" "--wait" "--timeout" "1")))
+      (should (equal (plist-get started :protocol) "bndos-task/1"))
+      (should (plist-get started :session_id))
+      (let ((status (bndos-test-scindo-cli 0 "status" "--repo" repo "leader")))
+        (should (equal (plist-get status :protocol) "bndos-task-status/2"))
+        (should (equal (plist-get status :state) "waiting")))
+      (should (equal (plist-get (bndos-test-scindo-cli 1 "status" "--repo" repo "absent") :status)
+                     "failed"))
+      (should (equal (plist-get (bndos-test-scindo-cli 3 "status" "--repo" repo
+                                                      "--url" "http://127.0.0.1:0" "leader")
+                                :status)
+                     "failed"))
+      (let* ((session (bndos-test-scindo-status (plist-get started :session_id)))
+             (pending (plist-get session :pending)))
+        (bndos-task-api-request "PUT"
+                                (bndos-task-agent-permission-path (plist-get session :id)
+                                                                  (plist-get pending :id))
+                                '(:option_id "no"))))))
+
+(ert-deftest bndos-scindo-managed-review-runs ()
+  (bndos-test-with-repo repo
+    (let* ((task (bndos-test-scindo-start repo "review-worker"))
+           (key (plist-get task :id))
+           (root (plist-get task :worktree))
+           (thread (bndos-task-make-thread :kind "comment" :author "reviewer" :body "Check wording")))
+      (bndos-task-store-update key (lambda (record) (bndos-task-add-thread record thread)))
+      (let* ((run (bndos-task-agent-submit key (list (plist-get thread :id)) "explain"))
+             (operation (list :action "get" :id (plist-get run :id)))
+             result)
+        (should (bndos-proc-wait
+                 (lambda () (equal (plist-get (setq result (bndos-task-store-run key operation)) :state)
+                                   "completed")) 10))
+        (should (string-match-p "Check wording" (plist-get result :response))))
+      (bndos-test-commit root "Change the wording" "test.txt" "changed\n")
+      (let ((op (list :action "get" :id "fixture-ai"))
+            result)
+        (bndos-task-store-run
+         key (list :action "start" :id "fixture-ai"
+                   :plan '(:kind "ai" :base "main" :harness "reviewer" :paths ["test.txt"]
+                           :instructions "Check wording")))
+        (should (bndos-proc-wait
+                 (lambda () (equal (plist-get (setq result (bndos-task-store-run key op)) :state)
+                                   "completed")) 10))
+        (should (= 1 (length (bndos-task-get result :result :findings))))
+        (should (equal (plist-get
+                        (bndos-task-store-run key (list :action "apply_suggestion" :id "fixture-ai"
+                                                        :finding 0 :expected_head (plist-get result :head)))
+                        :status)
+                       "applied"))))))
+
+(ert-deftest bndos-scindo-draft-submission-and-reconciliation ()
+  (bndos-test-with-repo repo
+    (let* ((root (bndos-test-worktree repo "draft-receipt" "main"))
+           (key (bndos-task-ensure-record (bndos-task--common-dir-sync repo) root "draft-receipt"))
+           (forge (getenv "SCINDO_TEST_FORGE"))
+           (posts (concat (file-name-sans-extension forge) ".posts"))
+           review store)
+      (bndos-test-scindo-forge root "draft-receipt" "OPEN")
+      (let ((fixture (with-temp-buffer
+                       (insert-file-contents forge)
+                       (json-parse-buffer))))
+        (puthash "drop_response" t fixture)
+        (with-temp-file forge (insert (json-serialize fixture))))
+      (unwind-protect
+          (progn
+            (setq review (bndos-task-review-open key :select nil))
+            (bndos-review-github-refresh review t)
+            (should (bndos-proc-wait
+                     (lambda () (setq store (bndos-review-outbox-store review))) 10))
+            (with-current-buffer review
+              (cl-letf (((symbol-function 'bndos-review-outbox--read-body)
+                         (lambda (&rest _) "One fixture draft"))
+                        ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                (bndos-review-outbox-comment review)
+                (let ((bndos-review-outbox-choose-function (lambda (_ drafts) drafts)))
+                  (bndos-review-send)
+                  (should (bndos-proc-wait
+                           (lambda () (and (not bndos-review-outbox--sending)
+                                           (equal (plist-get (car (bndos-review-outbox-load store)) :state)
+                                                  "sending"))) 10))
+                  (bndos-review-send)
+                  (should (bndos-proc-wait
+                           (lambda () (and (not bndos-review-outbox--sending)
+                                           (equal (plist-get (car (bndos-review-outbox-load store)) :state)
+                                                  "sent"))) 10)))))
+            (with-temp-buffer
+              (insert-file-contents posts)
+              (should (= 1 (length (json-parse-buffer))))))
+        (when (buffer-live-p review) (kill-buffer review))
+        (when (file-exists-p posts) (delete-file posts))))))
+
+(provide 'bndos-scindo-tests)

@@ -8,7 +8,6 @@
 
 (require 'test-helper)
 (require 'bndos-review-changes)
-(require 'bndos-task-agent)                 ; bndos-task-cli
 
 (defun bndos-test-lines (n fn)
   (mapconcat (lambda (i) (funcall fn i)) (number-sequence 1 n) "\n"))
@@ -96,26 +95,6 @@ must be HUNKS and nothing else, the newer the worktree as it is."
 
 
 ;;; Hunks, as Emacs and bndos-task see them
-
-(ert-deftest bndos-changes-emacs-and-the-cli-name-hunks-alike ()
-  (bndos-test-with-fixes (dir base fix)
-    (let* ((emacs (mapcar (lambda (h) (cons (plist-get h :id) (bndos-review-changes-anchor h)))
-                          (bndos-review-changes-hunks dir base fix)))
-           (cli (with-temp-buffer
-                  (call-process "python3" nil t nil "-c"
-                                (concat "import json, sys\nfrom importlib.machinery import SourceFileLoader\n"
-                                        "m = SourceFileLoader('bt', sys.argv[1]).load_module()\n"
-                                        "print(json.dumps([[h['id'], h['path'], h['from'], h['to']]"
-                                        " for h in m.diff_hunks(sys.argv[2], sys.argv[3], sys.argv[4])]))")
-                                bndos-task-cli dir base fix)
-                  (goto-char (point-min))
-                  (mapcar (lambda (x) (cons (aref x 0) (list (aref x 1) (aref x 2) (aref x 3))))
-                          (json-parse-buffer :array-type 'array)))))
-      (should (> (length emacs) 6))
-      (should (equal emacs cli))
-      ;; A deleted file and a new one are hunks too.
-      (should (assoc-default "docs/gone.md" (mapcar (lambda (x) (cons (cadr x) x)) emacs)))
-      (should (assoc-default "tests/test_store.py" (mapcar (lambda (x) (cons (cadr x) x)) emacs))))))
 
 (ert-deftest bndos-changes-an-unknown-base-is-no-view ()
   (bndos-test-with-fixes (dir base fix)

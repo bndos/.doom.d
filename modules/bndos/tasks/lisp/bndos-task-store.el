@@ -1,57 +1,110 @@
-;;; bndos-task-store.el --- Durable task/review state -*- lexical-binding: t; -*-
-
-;;; Commentary:
-
-;; Task records live outside the project, one JSON file per task under
-;; `bndos-task-store-directory' (default $XDG_STATE_HOME/bndos-tasks).  JSON
-;; is parsed, never evaluated.  A task is keyed by the canonical identity of
-;; its repository (truename of the git common dir) and worktree (truename of
-;; its toplevel), so equal branch or handle names in different projects never
-;; collide.
-;;
-;; In memory a record is a plist with keyword keys; arrays are lists; every
-;; enumeration (states, modes, owners) is a string.  `nil' round-trips as
-;; JSON null.
-;;
-;; Layout:
-;;   tasks/<key>.json      task identity, agent session, threads, requests
-;;                         (bin/bndos-task status reads the review state)
-;;   logs/<key>.log        Hydra shim output from bin/bndos-task
-;;   removed/<key>.json    records of gone tasks forgotten from the dashboard
-;;   projects.json         repositories shown in the dashboard
-
-;;; Code:
+;;; bndos-task-store.el --- Scindo task and review data for Emacs -*- lexical-binding: t; -*-
 
 (require 'cl-lib)
 (require 'subr-x)
 (require 'seq)
+(require 'bndos-task-api)
 
-(defgroup bndos-task nil
-  "Parallel coding tasks: worktrees, agents and reviews."
-  :group 'tools
-  :prefix "bndos-task-")
+(defvar bndos-task-store--rows (make-hash-table :test #'equal)
+  "Scindo task rows by ID, and local review locations for primary checkouts.")
 
-(defcustom bndos-task-store-directory
-  (expand-file-name "bndos-tasks"
-                    (or (getenv "XDG_STATE_HOME") (expand-file-name "~/.local/state")))
-  "Directory holding task records and related state."
-  :type 'directory)
+(defvar bndos-task-store-review-changed-hook nil
+  "Functions called with a task ID after an out-of-buffer review write.")
 
-(defconst bndos-task-store-version 1
-  "Record format version written by this code.")
+(defun bndos-task-store-row (key)
+  (or (gethash key bndos-task-store--rows) (user-error "Unknown task %s" key)))
 
-(defvar bndos-task-store--cache (make-hash-table :test #'equal)
-  "KEY -> (MTIME . RECORD) for records read from disk.")
+(defun bndos-task-store-remember (row)
+  (puthash (plist-get row :id) row bndos-task-store--rows)
+  (plist-get row :id))
 
+(defun bndos-task-store-refresh (key)
+  (let ((row (bndos-task-store-row key)))
+    (unless (plist-get row :review-only)
+      (bndos-task-store-remember
+       (bndos-task-api-project "status" (plist-get row :repo) :target key)))))
 
-;;; Identity and small helpers
+(defun bndos-task-store-operation (key action &rest fields)
+  (let* ((row (bndos-task-store-row key))
+         (out (apply #'bndos-task-api-project action (plist-get row :repo)
+                     :target key fields)))
+    (when (plist-get out :id) (bndos-task-store-remember out))
+    out))
 
-(defun bndos-task-key (common-dir worktree)
-  "Return the task key for repository COMMON-DIR and WORKTREE directory."
-  (substring (secure-hash 'sha1 (concat (directory-file-name (file-truename common-dir))
-                                        "\n"
-                                        (directory-file-name (file-truename worktree))))
-             0 16))
+(defun bndos-task-store-review (key action &rest fields)
+  (let* ((row (bndos-task-store-row key))
+         (result (bndos-task-api-review
+                  (plist-get row :repo)
+                  (append (list :action action :branch (plist-get row :branch)) fields)
+                  nil t)))
+    (list :revision (gethash "revision" result) :document (gethash "document" result))))
+
+(defun bndos-task-store-run (key operation)
+  (let ((row (bndos-task-store-row key)))
+    (bndos-task-api-request "POST" "/v1/projects/review-runs"
+                            (list :repo (plist-get row :repo) :target key :operation operation))))
+
+(defun bndos-task-store-common-dir (directory)
+  (with-temp-buffer
+    (let ((default-directory (file-name-as-directory directory)))
+      (when (zerop (process-file "git" nil '(t nil) nil
+                                 "rev-parse" "--path-format=absolute" "--git-common-dir"))
+        (file-name-as-directory (file-truename (string-trim (buffer-string))))))))
+
+(defun bndos-task-store-record (row)
+  "Build the fields used by the local review and dashboard from ROW."
+  (let* ((repo (file-name-as-directory (plist-get row :repo)))
+         (worktree (file-name-as-directory (plist-get row :worktree)))
+         (git-dir (bndos-task-store-common-dir repo)))
+    (list :key (plist-get row :id) :branch (plist-get row :branch) :scindo row
+          :repo (list :main-path repo :common-dir git-dir
+                      :project (file-name-nondirectory (directory-file-name repo)))
+          :worktree (list :path worktree :handle (file-name-nondirectory (directory-file-name worktree)))
+          :base (list :ref (plist-get row :parent))
+          :agent (list :provider (plist-get row :agent) :session-id (plist-get row :session_id)
+                       :mode-actual (plist-get row :mode) :model-actual (plist-get row :model)
+                       :prompted (plist-get row :prompted_at))
+          :brief (plist-get row :brief)
+          :ticket (plist-get row :ticket)
+          :requests (mapcar (lambda (run)
+                              (list :id (plist-get run :id) :status (plist-get run :state)))
+                            (plist-get row :review_requests))
+          :review (list :state (plist-get row :review))
+          :iterations (plist-get row :review_iterations))))
+
+(defun bndos-task-store-load (key)
+  (when-let* ((row (gethash key bndos-task-store--rows)))
+    (let* ((record (bndos-task-store-record row))
+           (review (bndos-task-store-review key "local"))
+           (document (plist-get review :document)))
+      (plist-put (plist-put record :document-revision (plist-get review :revision))
+                 :threads (mapcar #'bndos-task-thread-from-comment
+                                  (append (gethash "comments" document) nil))))))
+
+(defun bndos-task-store-update (key fn)
+  "Apply FN to the current threads of KEY and save by revision."
+  (let* ((current (bndos-task-store-review key "local"))
+         (document (plist-get current :document))
+         (old (append (gethash "comments" document) nil))
+         (record (plist-put (bndos-task-store-record (bndos-task-store-row key))
+                            :threads (mapcar #'bndos-task-thread-from-comment old)))
+         (updated (funcall fn record)))
+    (puthash "comments"
+             (vconcat (mapcar (lambda (thread)
+                                (bndos-task-thread-to-comment
+                                 thread (seq-find (lambda (comment)
+                                                    (equal (gethash "id" comment) (plist-get thread :id)))
+                                                  old)))
+                              (plist-get updated :threads)))
+             document)
+    (bndos-task-store-review key "save_local" :expected (plist-get current :revision)
+                             :document document)
+    (run-hook-with-args 'bndos-task-store-review-changed-hook key)
+    updated))
+
+(defun bndos-task-review-file (record)
+  (expand-file-name (concat "review/" (plist-get record :branch) ".json")
+                    (bndos-task-get record :repo :common-dir)))
 
 (defun bndos-task-now ()
   "Current time as an ISO 8601 string."
@@ -69,215 +122,16 @@
     (dolist (key path value)
       (setq value (plist-get value key)))))
 
-(defun bndos-task-put (record path value)
-  "Return RECORD with the value at keyword list PATH set to VALUE."
-  (if (null (cdr path))
-      (plist-put (copy-sequence record) (car path) value)
-    (plist-put (copy-sequence record) (car path)
-               (bndos-task-put (plist-get record (car path)) (cdr path) value))))
-
-
-;;; JSON conversion
-
-(defun bndos-task-store--plist-p (value)
+(defun bndos-task--object-p (value)
   (and (consp value) (keywordp (car value))))
 
-(defun bndos-task-store--to-json (value)
-  "Convert in-memory VALUE to a form `json-serialize' accepts."
-  (cond
-   ((null value) :null)
-   ((eq value t) t)
-   ((bndos-task-store--plist-p value)
-    (let (out)
-      (while value
-        (push (car value) out)
-        (push (bndos-task-store--to-json (cadr value)) out)
-        (setq value (cddr value)))
-      (nreverse out)))
-   ((consp value) (vconcat (mapcar #'bndos-task-store--to-json value)))
-   ((keywordp value) (substring (symbol-name value) 1))
-   ((symbolp value) (symbol-name value))
-   (t value)))
-
-(defun bndos-task-store-encode (record)
-  "Serialize RECORD to a (multibyte) JSON string."
-  ;; `json-serialize' returns unibyte UTF-8; decode so it composes with text.
-  (decode-coding-string (json-serialize (bndos-task-store--to-json record)) 'utf-8))
-
-(defun bndos-task-store-decode (string)
-  "Parse JSON STRING into the in-memory record format."
-  (json-parse-string string :object-type 'plist :array-type 'list
-                     :null-object nil :false-object nil))
-
-
-;;; Files
-
-(defun bndos-task-store--path (&rest parts)
-  (apply #'file-name-concat bndos-task-store-directory parts))
-
-(defun bndos-task-store-file (key)
-  (bndos-task-store--path "tasks" (concat key ".json")))
-
-(defun bndos-task-store--write-atomically (file string)
-  "Write STRING to FILE through a temporary file and rename."
-  (make-directory (file-name-directory file) t)
-  (let ((tmp (make-temp-file (expand-file-name ".tmp-" (file-name-directory file)))))
-    (let ((coding-system-for-write 'utf-8-unix))
-      (write-region string nil tmp nil 'silent))
-    (rename-file tmp file t)))
-
-(defun bndos-task-store--read-json-file (file)
-  (with-temp-buffer
-    (let ((coding-system-for-read 'utf-8))
-      (insert-file-contents file))
-    (bndos-task-store-decode (buffer-string))))
-
-(defun bndos-task-store--mtime (file)
-  (and file (file-exists-p file) (file-attribute-modification-time (file-attributes file))))
-
-(defun bndos-task-store-load (key)
-  "Return the record for KEY, or nil if none exists.
-Its :threads come from the task's review file (see `bndos-task-review-file').
-Signal an error for unreadable files or newer record versions rather than
-treating them as absent."
-  (let ((file (bndos-task-store-file key)))
-    (when (file-exists-p file)
-      (let* ((cached (gethash key bndos-task-store--cache))
-             (review (and cached (plist-get (cdr cached) :review-file)))
-             (stamp (list (bndos-task-store--mtime file) (and review (bndos-task-store--mtime review)))))
-        (if (and cached (equal (car cached) stamp))
-            (cdr cached)
-          (let ((record (condition-case err
-                            (bndos-task-store--read-json-file file)
-                          (error (error "Unreadable task record %s: %s"
-                                        file (error-message-string err))))))
-            (when (> (or (plist-get record :version) 0) bndos-task-store-version)
-              (error "Task record %s has version %s; this code understands %s"
-                     file (plist-get record :version) bndos-task-store-version))
-            (let* ((review (bndos-task-review-file record))
-                   (data (bndos-task-review-file-read review)))
-              ;; Threads live in the review file; a record from before keeps its
-              ;; own until the next save moves them there.
-              (when data
-                (setq record (plist-put record :threads
-                                        (mapcar #'bndos-task-thread-from-comment
-                                                (append (gethash "comments" data) nil)))))
-              (setq record (plist-put record :review-file review))
-              (puthash key (cons (list (bndos-task-store--mtime file) (bndos-task-store--mtime review)) record)
-                       bndos-task-store--cache)
-              record)))))))
-
-(defun bndos-task-store-save (record)
-  "Write RECORD (which must have :key) and return it with :updated refreshed.
-Its threads go to the task's review file, the rest to the task record."
-  (let* ((key (or (plist-get record :key) (error "Task record without :key")))
-         (record (plist-put (plist-put (copy-sequence record) :version bndos-task-store-version)
-                            :updated (bndos-task-now)))
-         (file (bndos-task-store-file key))
-         (review (bndos-task-review-file record)))
-    (bndos-task-review-file-save-threads review record)
-    ;; A task with no repository has no review file: its threads stay here.
-    (bndos-task-store--write-atomically
-     file (bndos-task-store-encode (bndos-task-store--without record (if review '(:threads :review-file)
-                                                                       '(:review-file)))))
-    (let ((record (plist-put record :review-file review)))
-      (puthash key (cons (list (bndos-task-store--mtime file) (bndos-task-store--mtime review)) record)
-               bndos-task-store--cache)
-      record)))
-
-(defun bndos-task-store--without (plist keys)
-  (let (out)
-    (while plist
-      (unless (memq (car plist) keys)
-        (setq out (cons (cadr plist) (cons (car plist) out))))
-      (setq plist (cddr plist)))
-    (nreverse out)))
-
-
-;;; Threads in the review file
-;;
-;; A task's discussion is the comments of its diff-review review file,
-;; <common git dir>/review/<branch>.json: diff-review shows and edits them,
-;; and the agent flow adds its own fields under each comment's "bndos" key.
-
-(defun bndos-task-review-file (record)
-  "The review file of RECORD's task."
-  (when-let* ((common (bndos-task-get record :repo :common-dir)))
-    (expand-file-name (concat "review/" (or (plist-get record :branch)
-                                            (concat "task-" (plist-get record :key)))
-                              ".json")
-                      common)))
-
-(defun bndos-task-review-file-read (file)
-  "FILE's data as diff-review parses it (hash tables), or nil."
-  (when (and file (file-exists-p file))
-    (with-temp-buffer
-      (let ((coding-system-for-read 'utf-8)) (insert-file-contents file))
-      (condition-case nil
-          (json-parse-buffer :null-object nil :false-object nil)
-        (error nil)))))
-
-(defun bndos-task-review-file-new (record)
-  "Fresh review file data for RECORD's task."
-  (let ((data (make-hash-table :test #'equal)))
-    (puthash "format" "diff-review/1" data)
-    (when-let* ((root (bndos-task-get record :worktree :path)))
-      (puthash "root" (file-name-as-directory root) data))
-    (when-let* ((base (bndos-task-get record :base :ref))) (puthash "base" base data))
-    (puthash "task" (plist-get record :key) data)
-    (puthash "viewed" (make-hash-table :test #'equal) data)
-    ;; A record from before the review file had its threads itself.
-    (puthash "comments" (vconcat (mapcar #'bndos-task-thread-to-comment (plist-get record :threads))) data)
-    data))
-
-(declare-function diff-review--read "diff-review")
-
-(defvar bndos-task-review-file--loading nil
-  "The review buffer whose load is saving the task now, or nil.")
-
-(defun bndos-task-review-file-write (file data)
-  "Write DATA to review FILE as diff-review does; a buffer showing it rereads it."
-  (make-directory (file-name-directory file) t)
-  (let ((json (json-serialize data :null-object nil)))
-    (with-temp-buffer
-      (insert (decode-coding-string json 'utf-8))
-      (json-pretty-print-buffer)
-      (insert "\n")
-      (let ((coding-system-for-write 'utf-8-unix))
-        (write-region (point-min) (point-max) file nil 'silent))))
-  (when-let* ((buffer (find-buffer-visiting file)))
-    (with-current-buffer buffer
-      (when (derived-mode-p 'diff-review-mode)
-        (if (eq buffer bndos-task-review-file--loading)
-            ;; Written while it loads (its scan saved the task): take the new
-            ;; contents as its own and let the load go on, as its revert would.
-            (let ((inhibit-read-only t))
-              (set-visited-file-modtime)
-              (insert-file-contents file nil nil nil t)
-              (diff-review--read))
-          (revert-buffer t t t))))))
-
-(defun bndos-task-review-file-save-threads (file record)
-  "Write RECORD's threads into review FILE when they changed there."
-  (when file
-    (let* ((existing (bndos-task-review-file-read file))
-           (data (or existing (and (plist-get record :threads) (bndos-task-review-file-new record))))
-           (old (and existing (append (gethash "comments" existing) nil))))
-      (when data
-        (let ((comments (vconcat
-                         (mapcar (lambda (thread)
-                                   (bndos-task-thread-to-comment
-                                    thread (seq-find (lambda (c) (equal (gethash "id" c) (plist-get thread :id)))
-                                                     old)))
-                                 (plist-get record :threads)))))
-          (unless (equal (json-serialize comments :null-object nil)
-                         (json-serialize (vconcat old) :null-object nil))
-            (puthash "comments" comments data)
-            (bndos-task-review-file-write file data)))))))
+(defun bndos-task--without (plist keys)
+  (cl-loop for (key value) on plist by #'cddr
+           unless (memq key keys) append (list key value)))
 
 (defun bndos-task--to-table (value)
   "VALUE, plists as hash tables and lists as vectors, for diff-review's JSON."
-  (cond ((bndos-task-store--plist-p value)
+  (cond ((bndos-task--object-p value)
          (let ((table (make-hash-table :test #'equal)))
            (while value
              (puthash (substring (symbol-name (car value)) 1) (bndos-task--to-table (cadr value)) table)
@@ -333,14 +187,14 @@ Its threads go to the task's review file, the rest to the task record."
                             (puthash "at" (or (plist-get reply :created) (bndos-task-now)) r)
                             (puthash "body" (or (plist-get reply :body) "") r)
                             (puthash "bndos" (bndos-task--to-table
-                                              (bndos-task-store--without reply '(:author :created :body)))
+                                              (bndos-task--without reply '(:author :created :body)))
                                      r)
                             r))
                         (plist-get thread :replies)))
                c))
     (puthash "bndos" (bndos-task--to-table
-                      (append (bndos-task-store--without thread '(:id :author :created :body :anchor :replies))
-                              (when-let* ((extra (bndos-task-store--without anchor bndos-task--anchor-own-keys)))
+                      (append (bndos-task--without thread '(:id :author :created :body :anchor :replies))
+                              (when-let* ((extra (bndos-task--without anchor bndos-task--anchor-own-keys)))
                                 (list :anchor extra))))
              c)
     c))
@@ -468,53 +322,9 @@ removed lines each brings, so an agent sees the change itself."
                                             :body (gethash "body" r))
                                       (bndos-task--from-table (gethash "bndos" r))))
                             (gethash "replies" c)))
-     (bndos-task-store--without extras '(:state :kind :anchor)))))
+     (bndos-task--without extras '(:state :kind :anchor)))))
 
-(defun bndos-task-store-update (key fn)
-  "Load KEY's record, replace it with (FN RECORD) and save.  Return the result.
-FN receives nil when no record exists yet."
-  (let ((new (funcall fn (bndos-task-store-load key))))
-    (when new
-      (bndos-task-store-save (plist-put new :key key)))))
-
-(defun bndos-task-store-all ()
-  "Return every readable task record.  Unreadable ones are reported, not fatal."
-  (let (records)
-    (dolist (file (file-expand-wildcards (bndos-task-store--path "tasks" "*.json")))
-      (condition-case err
-          (when-let* ((record (bndos-task-store-load (file-name-base file))))
-            (push record records))
-        (error (message "bndos-task: %s" (error-message-string err)))))
-    (nreverse records)))
-
-(defun bndos-task-store-forget (key)
-  "Move KEY's record to removed/<KEY>.json, out of every listing."
-  (let ((file (bndos-task-store-file key))
-        (removed (bndos-task-store--path "removed" (concat key ".json"))))
-    (make-directory (file-name-directory removed) t)
-    (rename-file file removed t)
-    (remhash key bndos-task-store--cache)
-    removed))
-
-(cl-defun bndos-task-store-ensure (&key key repo worktree branch project handle)
-  "Return the record for KEY, creating a minimal one with the given identity."
-  (or (bndos-task-store-load key)
-      (bndos-task-store-save
-       (list :key key
-             :created (bndos-task-now)
-             :repo (list :common-dir repo :project project)
-             :worktree (list :path worktree :handle handle)
-             :branch branch
-             :review (list :state "unreviewed")
-             :threads nil
-             :requests nil
-             :iterations nil))))
-
-
-;;; Threads, replies and requests
-
-(defconst bndos-task-thread-states '("open" "sent" "addressed" "resolved")
-  "Discussion thread states.  Staleness is tracked separately in :stale.")
+(defconst bndos-task-thread-states '("open" "sent" "addressed" "resolved"))
 
 (defun bndos-task-thread (record id)
   (seq-find (lambda (thread) (equal (plist-get thread :id) id))
@@ -558,37 +368,9 @@ FN receives nil when no record exists yet."
   (plist-put (copy-sequence thread) :replies
              (append (plist-get thread :replies) (list reply))))
 
-(defun bndos-task-thread-set-state (thread state &optional actor note)
-  "Return THREAD in STATE, recording ACTOR and NOTE as a state-change reply."
-  (unless (member state bndos-task-thread-states)
-    (error "Invalid thread state %S" state))
-  (let ((thread (plist-put (copy-sequence thread) :state state)))
-    (if (or actor note)
-        (bndos-task-thread-add-reply
-         thread (bndos-task-make-reply :author (or actor "system") :kind "state"
-                                       :status state :body (or note "")))
-      thread)))
-
-(defun bndos-task-request (record id)
-  (seq-find (lambda (request) (equal (plist-get request :id) id))
-            (plist-get record :requests)))
-
-(defun bndos-task-update-request (record id fn)
-  (plist-put (copy-sequence record) :requests
-             (mapcar (lambda (request)
-                       (if (equal (plist-get request :id) id) (funcall fn request) request))
-                     (plist-get record :requests))))
-
-(defun bndos-task-in-flight-request (record)
-  "Return RECORD's request that is still waiting on the agent, if any."
-  (seq-find (lambda (request)
-              (member (plist-get request :status) '("sending" "in-progress")))
-            (plist-get record :requests)))
-
 (defun bndos-task-unresolved-count (record)
   "Number of RECORD's threads that are not resolved."
   (seq-count (lambda (thread) (not (equal (plist-get thread :state) "resolved")))
              (plist-get record :threads)))
 
 (provide 'bndos-task-store)
-;;; bndos-task-store.el ends here

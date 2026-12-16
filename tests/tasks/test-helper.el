@@ -6,17 +6,8 @@
 (require 'bndos-proc)
 (require 'bndos-task-store)
 (require 'bndos-task-git)
-(require 'bndos-task-wt)
 
 (defconst bndos-test-dir (file-name-directory (or load-file-name buffer-file-name)))
-
-(defmacro bndos-test-with-store (&rest body)
-  "Run BODY with an empty, private task store."
-  (declare (indent 0))
-  `(let* ((bndos-task-store-directory (make-temp-file "bndos-store-" t))
-          (bndos-task-store--cache (make-hash-table :test #'equal)))
-     (unwind-protect (progn ,@body)
-       (delete-directory bndos-task-store-directory t))))
 
 (defun bndos-test-await (fn &optional timeout)
   "Call FN with a callback; wait for and return the value it receives."
@@ -50,7 +41,7 @@
 (defmacro bndos-test-with-repo (var &rest body)
   "Bind VAR to a fresh repository on branch main with one commit."
   (declare (indent 1))
-  `(let* ((root (file-name-as-directory (file-truename (make-temp-file "bndos-repo-" t))))
+  `(let* ((root (file-name-as-directory (file-truename (make-temp-file (expand-file-name "repo-" (getenv "BNDOS_TEST_WORKSPACES")) t))))
           (,var (file-name-as-directory (expand-file-name "repo" root)))
           (process-environment (append '("GIT_AUTHOR_NAME=t" "GIT_AUTHOR_EMAIL=t@t"
                                          "GIT_COMMITTER_NAME=t" "GIT_COMMITTER_EMAIL=t@t"
@@ -60,21 +51,14 @@
      (bndos-test-git ,var "init" "-q" "-b" "main")
      (bndos-test-git ,var "config" "commit.gpgsign" "false")
      (bndos-test-commit ,var "init" "README" "hello\n" "src/a.txt" "one\ntwo\nthree\n")
-     (unwind-protect (progn ,@body)
-       ;; A git process the test started may still be writing objects.
-       (condition-case nil
-           (delete-directory root t)
-         (file-error (sleep-for 1) (delete-directory root t))))))
+     ;; Keep registered checkouts available until the private daemon exits.
+     ,@body))
 
 (defun bndos-test-worktree (repo branch base)
   "Add a worktree for new BRANCH from BASE next to REPO, recording its parent."
   (let ((path (file-name-as-directory (expand-file-name (concat "../wt-" branch) repo))))
     (bndos-test-git repo "worktree" "add" "-q" "-b" branch (directory-file-name path) base)
-    (bndos-test-git repo "config" (format "branch.%s.bndos-base" branch) base)
     (file-name-as-directory (file-truename path))))
-
-(defun bndos-test-wt-available-p ()
-  (executable-find bndos-task-wt-program))
 
 (defun bndos-test-fake-file (dir name content)
   (with-temp-file (expand-file-name name dir) (insert content)))

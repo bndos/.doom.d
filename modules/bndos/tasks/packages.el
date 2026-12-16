@@ -2,4 +2,4 @@
 ;;; bndos/tasks/packages.el
 
 ;; Libraries live in ./lisp.  They need magit, agent-shell (ai module),
-;; diff-review (git module), and the worktrunk CLI (wt).
+;; diff-review (git module), curl, and scindo-sessions for ACP.

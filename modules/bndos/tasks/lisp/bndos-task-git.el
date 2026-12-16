@@ -3,9 +3,7 @@
 ;;; Commentary:
 
 ;; Git helpers for reviewing a task worktree: repository identity, the
-;; recorded parent (git config branch.<branch>.bndos-base, written when the
-;; task is created or its base is changed), merge-base, and a snapshot of the
-;; whole worktree (asynchronous, or synchronous for diff-review's scan).
+;; and the snapshot used by diff-review to show local worktree changes.
 ;;
 ;; Every comparison is between two tree-ish objects.  The worktree snapshot is
 ;; a tree built through a temporary index (`git add -A' + `write-tree' with
@@ -69,114 +67,12 @@ Identity is (:common-dir DIR :toplevel DIR :branch NAME-or-nil :head SHA-or-nil)
                                                                                            (car (bndos-task-git--lines r3)))))))))))))
 
 
-;;; Base resolution
-
-(defun bndos-task-git--verify-commit (directory ref callback)
-  "Call CALLBACK with REF's commit SHA in DIRECTORY, or nil."
-  (bndos-task-git directory (list "rev-parse" "-q" "--verify" (concat ref "^{commit}"))
-                  (lambda (result)
-                    (funcall callback (and (bndos-proc-ok-p result)
-                                           (car (bndos-task-git--lines result)))))))
-
-(defun bndos-task-git-base-key (branch)
-  "Git config key recording BRANCH's parent."
-  (format "branch.%s.bndos-base" branch))
-
-(defun bndos-task-git-saved-base (directory branch callback)
-  "Call CALLBACK with BRANCH's recorded parent ref, or nil."
-  (if (not branch)
-      (funcall callback nil)
-    (bndos-task-git directory (list "config" "--get" (bndos-task-git-base-key branch))
-                    (lambda (result)
-                      (funcall callback (and (bndos-proc-ok-p result)
-                                             (car (bndos-task-git--lines result))))))))
-
 (defun bndos-task-git-saved-base-sync (directory branch)
-  "BRANCH's recorded parent ref, read in DIRECTORY, or nil."
-  (and branch
-       (car (ignore-errors
-              (let ((default-directory (file-name-as-directory directory)))
-                (process-lines "git" "config" "--get" (bndos-task-git-base-key branch)))))))
-
-(defconst bndos-task-git-tasks-dir ".tasks"
-  "The folder that makes a repository's parent its project folder.")
-
-(defun bndos-task-git-container (directory)
-  "The project folder DIRECTORY's repository lives in, or nil: its main
-checkout's parent, when that holds a `bndos-task-git-tasks-dir' folder."
-  (when-let* ((common (car (ignore-errors
-                             (let ((default-directory (file-name-as-directory directory)))
-                               (process-lines "git" "rev-parse" "--path-format=absolute"
-                                              "--git-common-dir")))))
-              (common (directory-file-name (file-truename common)))
-              ((equal (file-name-nondirectory common) ".git"))
-              (parent (file-name-directory (directory-file-name (file-name-directory common))))
-              ((file-directory-p (expand-file-name bndos-task-git-tasks-dir parent))))
-    parent))
-
-(defun bndos-task-git-set-base (directory branch ref callback)
-  "Record REF as BRANCH's parent; CALLBACK gets nil or an error message."
-  (bndos-task-git directory (list "config" (bndos-task-git-base-key branch) ref)
-                  (lambda (result)
-                    (funcall callback (unless (bndos-proc-ok-p result)
-                                        (bndos-proc-error-message result))))))
-
-(defun bndos-task-git-base-candidates (directory callback)
-  "Call CALLBACK with plausible fallback base refs that exist in DIRECTORY."
-  (bndos-task-git directory '("symbolic-ref" "-q" "--short" "refs/remotes/origin/HEAD")
-                  (lambda (result)
-                    (let* ((origin (and (bndos-proc-ok-p result) (car (bndos-task-git--lines result))))
-                           (names (delete-dups (delq nil (list origin "main" "master"
-                                                               "origin/main" "origin/master"))))
-                           (found nil)
-                           (pending (length names)))
-                      (dolist (name names)
-                        (bndos-task-git--verify-commit
-                         directory name
-                         (lambda (sha)
-                           (when sha (push name found))
-                           (when (zerop (cl-decf pending))
-                             (funcall callback (seq-filter (lambda (n) (member n found)) names))))))))))
-
-(cl-defun bndos-task-git-resolve-base (directory &key branch callback)
-  "Resolve the comparison base for DIRECTORY and call CALLBACK with a plist.
-
-The parent ref is BRANCH's recorded branch.<BRANCH>.bndos-base.  The
-result is
-
-  (:ref REF :saved SAVED :commit SHA :merge-base SHA)
-
-or, when no usable base exists, (:error SYMBOL :message STR :saved SAVED
-:candidates REFS) with SYMBOL one of `no-saved-base', `base-missing',
-`no-merge-base'.  Nothing is guessed: candidates are offered, not chosen."
-  (bndos-task-git-saved-base
-   directory branch
-   (lambda (saved)
-     (let ((ref saved))
-       (cl-flet ((fail (kind message)
-                   (bndos-task-git-base-candidates
-                    directory
-                    (lambda (candidates)
-                      (funcall callback (list :error kind :message message :saved saved
-                                              :ref ref :candidates candidates))))))
-         (if (not ref)
-             (fail 'no-saved-base
-                   (format "No recorded parent for %s" (or branch "detached HEAD")))
-           (bndos-task-git--verify-commit
-            directory ref
-            (lambda (commit)
-              (if (not commit)
-                  (fail 'base-missing (format "Base %s no longer exists" ref))
-                (bndos-task-git directory (list "merge-base" commit "HEAD")
-                                (lambda (result)
-                                  (if (bndos-proc-ok-p result)
-                                      (funcall callback
-                                               (list :ref ref :saved saved
-                                                     :commit commit
-                                                     :merge-base (car (bndos-task-git--lines result))))
-                                    (fail 'no-merge-base
-                                          (format "%s and HEAD share no history" ref))))))))))))))
-
+  "Return BRANCH's parent from the session manager, if tracked."
+  (when branch
+    (require 'bndos-task-store)
+    (ignore-errors
+      (plist-get (bndos-task-api-project "status" directory :target branch) :parent))))
 
 ;;; Snapshots
 

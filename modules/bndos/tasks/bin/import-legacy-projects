@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Preview unless the operator explicitly asks to apply.
+set -euo pipefail
+legacy_state="${XDG_STATE_HOME:-$HOME/.local/state}/bndos-tasks"
+mode=--dry-run
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --apply|--dry-run) mode=$1; shift ;;
+    --legacy-state)
+      [[ $# -ge 2 ]] || { echo "--legacy-state needs a directory" >&2; exit 1; }
+      legacy_state=$2
+      shift 2 ;;
+    -h|--help)
+      echo "Usage: import-legacy-projects [--dry-run|--apply] [--legacy-state DIR]"
+      exit 0 ;;
+    *) echo "Unknown argument: $1" >&2; exit 1 ;;
+  esac
+done
+exec "${SCINDO_SESSIONS_BIN:-$HOME/.local/bin/scindo-sessions}" projects import-legacy-projects \
+  --legacy-state "$legacy_state" "$mode"
