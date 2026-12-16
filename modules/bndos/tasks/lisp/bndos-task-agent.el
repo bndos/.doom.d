@@ -6,11 +6,6 @@
 (defvar bndos-task-agent--shells (make-hash-table :test #'equal)
   "Agent-shell buffers by managed session ID.")
 
-(defun bndos-task-agent-buffer (record)
-  (let* ((id (bndos-task-get record :agent :session-id))
-         (buffer (gethash id bndos-task-agent--shells)))
-    (when (buffer-live-p buffer) buffer)))
-
 (defun bndos-task-agent-lifecycle (record)
   (pcase (bndos-task-get record :scindo :state)
     ((or "launching" "starting" "working") 'busy)
@@ -56,13 +51,11 @@
                        (save-window-excursion
                          (agent-shell-start :config (bndos-task-agent--config id) :session-id id)))))
         (puthash id buffer bndos-task-agent--shells)
-        (with-current-buffer buffer
-          (add-hook 'kill-buffer-hook (lambda () (remhash id bndos-task-agent--shells)) nil t))
-        (agent-shell-subscribe-to
-         :shell-buffer buffer :event 'clean-up
-         :on-event (lambda (_)
-                     (when (eq (gethash id bndos-task-agent--shells) buffer)
-                       (remhash id bndos-task-agent--shells))))
+        (let ((cleanup (lambda (&rest _)
+                         (when (eq (gethash id bndos-task-agent--shells) buffer)
+                           (remhash id bndos-task-agent--shells)))))
+          (with-current-buffer buffer (add-hook 'kill-buffer-hook cleanup nil t))
+          (agent-shell-subscribe-to :shell-buffer buffer :event 'clean-up :on-event cleanup))
         buffer)))
 
 (defun bndos-task-agent-open (key)
@@ -70,7 +63,7 @@
   (bndos-task-store-refresh key)
   (let* ((row (bndos-task-store-row key))
          (directory (plist-get row :worktree))
-         (id (plist-get row :session_id)))
+         (id (bndos-task-get row :session :id)))
     (unless (file-directory-p directory)
       (user-error "Worktree no longer exists: %s" directory))
     (when (and (not (plist-get row :session))
@@ -84,10 +77,22 @@
                      '((display-buffer-reuse-window display-buffer-in-direction)
                        (direction . right) (window-width . 0.45))))))
 
+(defun bndos-task-agent-insert (buffer text)
+  "Put TEXT in BUFFER's input once its ACP session has initialized."
+  (if (agent-shell-initialized-p :shell-buffer buffer)
+      (agent-shell-insert :text text :shell-buffer buffer)
+    (let (subscription)
+      (setq subscription
+            (agent-shell-subscribe-to
+             :shell-buffer buffer :event 'init-finished
+             :on-event (lambda (_)
+                         (agent-shell-unsubscribe :subscription subscription)
+                         (agent-shell-insert :text text :shell-buffer buffer)))))))
+
 (defun bndos-task-agent-send (key text)
   (bndos-task-store-operation key "send" :text text))
 
-(defun bndos-task-agent-submit (key ids mode &optional delegate)
+(defun bndos-task-agent-submit (key ids mode)
   "Send selected review threads to KEY's session as a managed review run."
   (let ((document (bndos-task-store-review key "local")))
     (bndos-task-store-run
@@ -97,8 +102,8 @@
                            :instructions
                            (if (equal mode "explain")
                                "Discuss the selected threads. Do not edit files."
-                             (concat "Address the selected threads in the worktree."
-                                     (when delegate " Indicate which threads are addressed."))))))))
+                             "Address the selected threads in the worktree."))))))
+
 
 (defun bndos-task-agent-permission-path (session permission)
   (format "/v1/sessions/%s/permissions/%s"

@@ -179,32 +179,48 @@
          (location (and store (gethash store bndos-task-forge--stores))))
     (if (not location)
         (funcall send)
+      (when (buffer-local-value 'bndos-review-outbox--sending review)
+        (user-error "Scindo is already submitting drafts for this review"))
       (let* ((drafts (seq-filter (lambda (draft) (member (plist-get draft :state) '("drafts" "sending")))
                                  (bndos-review-outbox-load store)))
              (chosen (if drafts (funcall bndos-review-outbox-choose-function review drafts)
                        (user-error "No drafts to send")))
-             (head (plist-get (buffer-local-value 'bndos-review-github--state review) :head-oid))
-             (file (or bndos-task-forge-approval-file (user-error "Set bndos-task-forge-approval-file first"))))
+             (head (plist-get (buffer-local-value 'bndos-review-github--state review) :head-oid)))
         (when (and chosen (yes-or-no-p (format "Submit or reconcile %d selected draft(s) for PR #%d? "
                                                (length chosen) (cdr location))))
-          (bndos-task-api-request
-           "POST" "/v1/projects/draft-submissions"
-           (list :repo (car location) :pr (cdr location) :head head
-                 :drafts (vconcat (mapcar (lambda (draft)
-                                           (list :id (plist-get draft :id)
-                                                 :revision (plist-get draft :revision)))
-                                         chosen)))
-           :headers (list (concat "X-Scindo-Forge-Approval: " (bndos-task-api--secret file)))
-           :callback
-           (lambda (result failure)
-             (bndos-review-outbox-changed store)
-             (message "%s" (or failure
-                               (mapconcat (lambda (receipt)
-                                            (format "%s: %s%s" (plist-get receipt :id)
-                                                    (plist-get receipt :state)
-                                                    (if-let* ((err (plist-get receipt :error)))
-                                                        (concat " (" err ")") "")))
-                                          (plist-get result :receipts) "; "))))))))))
+          (let ((approval (bndos-task-api--secret
+                           (or bndos-task-forge-approval-file
+                               (user-error "Set bndos-task-forge-approval-file first")))))
+            (with-current-buffer review (setq bndos-review-outbox--sending t))
+            (condition-case err
+                (bndos-task-api-request
+                 "POST" "/v1/projects/draft-submissions"
+                 (list :repo (car location) :pr (cdr location) :head head
+                       :drafts (vconcat (mapcar (lambda (draft)
+                                                 (list :id (plist-get draft :id)
+                                                       :revision (plist-get draft :revision)))
+                                               chosen)))
+                 :headers (list (concat "X-Scindo-Forge-Approval: " approval))
+                 :callback (lambda (result failure)
+                             (bndos-task-forge--sent review store result failure)))
+              (error
+               (with-current-buffer review (setq bndos-review-outbox--sending nil))
+               (signal (car err) (cdr err))))))))))
+
+(defun bndos-task-forge--sent (review store result failure)
+  (let ((summary (or failure
+                     (mapconcat (lambda (receipt)
+                                  (format "%s: %s%s" (plist-get receipt :id)
+                                          (plist-get receipt :state)
+                                          (if-let* ((err (plist-get receipt :error)))
+                                              (concat " (" err ")") "")))
+                                (plist-get result :receipts) "; "))))
+    (when (buffer-live-p review)
+      (with-current-buffer review
+        (setq bndos-review-outbox--sending nil
+              bndos-review-outbox-report summary)))
+    (bndos-review-outbox-changed store)
+    (message "%s" summary)))
 
 (defun bndos-task-forge--put-back (put-back)
   (if (bndos-task-forge--managed-p (diff-review--review-buffer))

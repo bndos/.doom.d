@@ -94,7 +94,7 @@ whose .git is a file)."
 
 (defun bndos-task-read-harness (&optional prompt)
   "Read a Scindo harness ID. Empty input uses configured defaults."
-  (let ((choices (delete-dups (append '("codex-acp" "claude-code" "codex")
+  (let ((choices (delete-dups (append '("codex-acp" "claude-agent-acp" "codex")
                                      (delq nil (mapcar (lambda (s) (plist-get s :harness))
                                                        bndos-task--sessions))))))
     (let ((value (completing-read (or prompt "Harness (empty for project default): ") choices)))
@@ -373,7 +373,13 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defun bndos-task--tree-label (row)
   (if (plist-get row :missing)
       (if (equal (plist-get row :branch-state) "kept") "branch kept" "branch deleted")
-    (if (bndos-task-get row :record :scindo :git :clean) "clean" "changed")))
+    (let ((changes (bndos-task-get row :record :scindo :git :changes)))
+      (if changes
+          (let ((flags (cl-loop for (key . flag) in '((:staged . "S") (:unstaged . "M")
+                                                       (:untracked . "U") (:conflicted . "!"))
+                                when (> (or (plist-get changes key) 0) 0) concat flag)))
+            (if (string-empty-p flags) "clean" flags))
+        "unknown"))))
 
 (defun bndos-task--row-branch (row)
   (or (bndos-task-get row :record :branch) (bndos-task-get row :record :worktree :handle) "?"))
@@ -521,10 +527,21 @@ Live tasks make the tree; gone ones go in a folded section after it."
   (mapcar (lambda (s) (oref s value))
           (seq-remove (lambda (s) (oref s hidden)) (bndos-task--sections 'bndos-task))))
 
+(defun bndos-task--session-in-project-p (session rows)
+  (let ((cwd (plist-get session :cwd)))
+    (or (null bndos-task--filter-project)
+        (file-in-directory-p cwd bndos-task--filter-project)
+        (seq-some (lambda (row)
+                    (let ((worktree (bndos-task-get row :record :worktree :path)))
+                      (and (not (plist-get row :missing))
+                           (file-in-directory-p cwd worktree))))
+                  rows))))
+
 (defun bndos-task--print ()
   "Render `bndos-task--rows', keeping point, expanded tasks and open gone sections."
   (let* ((inhibit-read-only t)
          (key (bndos-task--key-at-point-or-nil))
+         (session-id (get-text-property (line-beginning-position) 'bndos-task-session-id))
          (expanded (bndos-task--expanded-keys))
          (open-gone (mapcar (lambda (s) (oref s value))
                             (seq-remove (lambda (s) (oref s hidden)) (bndos-task--sections 'bndos-gone))))
@@ -548,9 +565,7 @@ Live tasks make the tree; gone ones go in a folded section after it."
       (when-let* ((standalone
                    (seq-remove (lambda (session)
                                  (or (member (plist-get session :id) bound)
-                                     (and bndos-task--filter-project
-                                          (not (file-in-directory-p (plist-get session :cwd)
-                                                                    bndos-task--filter-project)))))
+                                     (not (bndos-task--session-in-project-p session rows))))
                                bndos-task--sessions)))
         (magit-insert-section (bndos-sessions)
           (magit-insert-heading "Sessions")
@@ -559,7 +574,8 @@ Live tasks make the tree; gone ones go in a folded section after it."
                                         (or (plist-get session :title) (plist-get session :id))
                                         (plist-get session :state)
                                         (abbreviate-file-name (plist-get session :cwd)))
-                                'bndos-task-session session))))))
+                                'bndos-task-session session
+                                'bndos-task-session-id (plist-get session :id)))))))
     ;; Applies each section's hidden state (details start folded).
     (magit-section-show magit-root-section)
     (dolist (section (bndos-task--sections 'bndos-gone))
@@ -568,7 +584,9 @@ Live tasks make the tree; gone ones go in a folded section after it."
     (dolist (k expanded)
       (when-let* ((section (bndos-task--section-for k)))
         (magit-section-show section)))
-    (goto-char (or (and key (bndos-task--heading-position key)) (point-min)))
+    (goto-char (or (and key (bndos-task--heading-position key))
+                   (and session-id (bndos-task--heading-position session-id 'bndos-task-session-id))
+                   (point-min)))
     (let ((blocked (seq-count (lambda (row) (eq (bndos-task-agent-lifecycle (plist-get row :record)) 'blocked))
                               live)))
       (setq header-line-format
@@ -578,10 +596,10 @@ Live tasks make the tree; gone ones go in a folded section after it."
                       (if (> blocked 0) (propertize (format " · %d need permission" blocked) 'face 'error) "")
                       " · RET review · TAB details · v agent · i instruct · ! permission · + start · g r refresh · C-c C-a adopt · gone: x forget, w restore"))))))
 
-(defun bndos-task--heading-position (key)
+(defun bndos-task--heading-position (key &optional property)
   (save-excursion
     (goto-char (point-min))
-    (when-let* ((match (text-property-search-forward 'bndos-task-key key #'equal)))
+    (when-let* ((match (text-property-search-forward (or property 'bndos-task-key) key #'equal)))
       (prop-match-beginning match))))
 
 (defun bndos-task--section-for (key)

@@ -760,7 +760,7 @@ point, or (after asking) every open one."
                        (plist-get anchor :path) (plist-get anchor :line)
                        (bndos-task-review--selection anchor)))
          (buffer (bndos-task-agent-open (bndos-task-review--in-review bndos-task-review-key))))
-    (when buffer (agent-shell-insert :text text :shell-buffer buffer))))
+    (when buffer (bndos-task-agent-insert buffer text))))
 
 (require 'bndos-task-review-ai)
 (require 'bndos-task-forge)

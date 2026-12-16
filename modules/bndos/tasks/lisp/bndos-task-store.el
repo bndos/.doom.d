@@ -122,14 +122,6 @@
     (dolist (key path value)
       (setq value (plist-get value key)))))
 
-(defun bndos-task-put (record path value)
-  "Return RECORD with the value at keyword list PATH set to VALUE."
-  (if (null (cdr path))
-      (plist-put (copy-sequence record) (car path) value)
-    (plist-put (copy-sequence record) (car path)
-               (bndos-task-put (plist-get record (car path)) (cdr path) value))))
-
-
 (defun bndos-task--object-p (value)
   (and (consp value) (keywordp (car value))))
 
@@ -375,33 +367,6 @@ removed lines each brings, so an agent sees the change itself."
 (defun bndos-task-thread-add-reply (thread reply)
   (plist-put (copy-sequence thread) :replies
              (append (plist-get thread :replies) (list reply))))
-
-(defun bndos-task-thread-set-state (thread state &optional actor note)
-  "Return THREAD in STATE, recording ACTOR and NOTE as a state-change reply."
-  (unless (member state bndos-task-thread-states)
-    (error "Invalid thread state %S" state))
-  (let ((thread (plist-put (copy-sequence thread) :state state)))
-    (if (or actor note)
-        (bndos-task-thread-add-reply
-         thread (bndos-task-make-reply :author (or actor "system") :kind "state"
-                                       :status state :body (or note "")))
-      thread)))
-
-(defun bndos-task-request (record id)
-  (seq-find (lambda (request) (equal (plist-get request :id) id))
-            (plist-get record :requests)))
-
-(defun bndos-task-update-request (record id fn)
-  (plist-put (copy-sequence record) :requests
-             (mapcar (lambda (request)
-                       (if (equal (plist-get request :id) id) (funcall fn request) request))
-                     (plist-get record :requests))))
-
-(defun bndos-task-in-flight-request (record)
-  "Return RECORD's request that is still waiting on the agent, if any."
-  (seq-find (lambda (request)
-              (member (plist-get request :status) '("sending" "in-progress")))
-            (plist-get record :requests)))
 
 (defun bndos-task-unresolved-count (record)
   "Number of RECORD's threads that are not resolved."

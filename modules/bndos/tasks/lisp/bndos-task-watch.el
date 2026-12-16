@@ -7,6 +7,14 @@
 (defvar bndos-task-watch--claims (make-hash-table :test #'equal))
 (defvar bndos-task-watch-mode)
 
+(defun bndos-task-watch--notify (text)
+  (message "%s" text)
+  (when (fboundp 'ns-do-applescript)
+    (let ((print-escape-newlines t))
+      (ignore-errors
+        (ns-do-applescript
+         (format "display notification %s with title \"Tasks\"" (prin1-to-string text)))))))
+
 (defun bndos-task-watch--consider (snapshot sessions)
   (let ((pending (append
                   (cl-loop for group in snapshot append
@@ -30,8 +38,12 @@
              (cond
               (problem (remhash path bndos-task-watch--claims))
               ((plist-get claim :claimed)
-               (message "Scindo session %s is waiting for permission. Use ! on the dashboard."
-                        (or (plist-get session :title) id)))))))))
+               (bndos-task-watch--notify
+                (format "%s is waiting for permission. Use ! on the task dashboard."
+                        (or (plist-get session :title)
+                            (file-name-nondirectory (directory-file-name (plist-get session :cwd)))
+                            id))))))))))
+
     (maphash (lambda (path _)
                (unless (gethash path seen) (remhash path bndos-task-watch--claims)))
              bndos-task-watch--claims)))
