@@ -58,6 +58,7 @@
       :n "TAB"   #'magit-section-toggle
       :n "q"     #'quit-window
       :n "g r"   #'bndos/task-dashboard-refresh
+      :n "L"     #'bndos/task-dashboard-session-menu
       :n "v"     #'bndos/task-dashboard-agent
       :n "c"     #'bndos/task-dashboard-canvas
       :n "o"     #'bndos/task-dashboard-workspace

@@ -55,13 +55,14 @@
   (setq bndos-task-watch--project-stream nil))
 
 (defun bndos-task-watch-project ()
-  "Start the scoped event stream for the current project dashboard."
-  (when (and bndos-task--project (not (process-live-p bndos-task-watch--project-stream)))
+  "Start the scoped event stream for a project or session history dashboard."
+  (when (and (or bndos-task--project bndos-task--dashboard-view)
+             (not (process-live-p bndos-task-watch--project-stream)))
     (let ((buffer (current-buffer)))
       (condition-case nil
           (setq bndos-task-watch--project-stream
                 (bndos-task-dashboard-data-follow
-                 (bndos-task--dashboard-path "/v1/dashboard/events" bndos-task--project)
+                 (bndos-task--dashboard-path "/v1/dashboard/events" bndos-task--project bndos-task--dashboard-view)
                  (lambda (snapshot)
                    (when (buffer-live-p buffer)
                      (with-current-buffer buffer (bndos-task-dashboard-queue-view snapshot))))
