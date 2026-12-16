@@ -13,6 +13,7 @@
 (declare-function projectile-project-root "ext:projectile")
 (declare-function bndos-task-watch-mode "bndos-task-watch")
 (declare-function bndos-task-watch-project "bndos-task-watch")
+(autoload 'bndos-task-canvas-preview "bndos-task-canvas")
 (declare-function persp-add-buffer "ext:persp-mode")
 (declare-function get-current-persp "ext:persp-mode")
 (defvar persp-mode)
@@ -28,6 +29,8 @@
   "Canonical primary checkout of this dashboard, or nil for all projects.")
 (defvar bndos-task-dashboard-snapshot-hook nil
   "Functions receiving the latest project snapshot and standalone sessions.")
+(defvar bndos-task-dashboard-render-hook nil
+  "Functions run after a dashboard repaint has restored window positions.")
 
 (defun bndos-task--main-path (common-dir)
   (file-name-directory (directory-file-name common-dir)))
@@ -389,6 +392,10 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defun bndos-task--start-command () (setq bndos-task--command-running t))
 (defun bndos-task--end-command () (setq bndos-task--command-running nil))
 
+(defun bndos-task--input-busy-p ()
+  ;; Process waits in a command or minibuffer can also run timers.
+  (or bndos-task--command-running (input-pending-p) (> (recursion-depth) 0)))
+
 (add-hook 'pre-command-hook #'bndos-task--start-command -90)
 (add-hook 'post-command-hook #'bndos-task--end-command 90)
 (defvar-local bndos-task--rows nil "Rows from this dashboard's last inventory.")
@@ -529,27 +536,34 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   (when (and time (not (string-empty-p time)))
     (condition-case nil
         (let* ((date (date-to-time time))
-               (today (equal (format-time-string "%F" date) bndos-task--view-date)))
+               (today (equal (format-time-string "%F" date)
+                             (or bndos-task--view-date (format-time-string "%F")))))
           (format-time-string (if today "%H:%M" "%b %d") date))
       (error nil))))
 
-(defun bndos-task--row-fields (session &optional row)
-  (let ((task (bndos-task-get row :record :scindo)))
-    (list (or (plist-get session :title) (plist-get session :id))
-          (or (plist-get session :harness) (plist-get task :agent))
-          (if (plist-get row :missing)
-              (cons (if (equal (plist-get row :branch-state) "kept") "Kept" "Deleted") 'shadow)
+(defun bndos-task--session-display (session task &optional branch-state)
+  "Return SESSION's harness ID, display name, status chip and activity."
+  (let ((harness (or (plist-get session :harness) (plist-get task :agent))))
+    (list harness
+          (pcase harness
+            ((or "codex" "codex-acp") "Codex")
+            ("claude-agent-acp" "Claude")
+            (_ harness))
+          (if branch-state
+              (cons (if (equal branch-state "kept") "Kept" "Deleted") 'shadow)
             (bndos-task--chip (or (plist-get session :state) (plist-get task :state))
                               (plist-get task :done)))
           (or (plist-get session :updated_at) (plist-get task :last_turn_ended_at)))))
 
+(defun bndos-task--row-fields (session &optional row)
+  (cons (or (plist-get session :title) (plist-get session :id))
+        (bndos-task--session-display
+         session (bndos-task-get row :record :scindo)
+         (when (plist-get row :missing) (plist-get row :branch-state)))))
+
 (defun bndos-task--row-text (widths lead fields)
   (pcase-let* ((`(,_branch ,title ,harness ,state) widths)
-               (`(,subject ,harness-id (,label . ,face) ,activity) fields)
-               (harness-name (pcase harness-id
-                               ((or "codex" "codex-acp") "Codex")
-                               ("claude-agent-acp" "Claude")
-                               (_ harness-id)))
+               (`(,subject ,harness-id ,harness-name (,label . ,face) ,activity) fields)
                (chip (concat " " label " ")))
     (concat lead "  "
             (bndos-task--cell-text subject title)
@@ -889,9 +903,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (with-current-buffer buffer
       (setq bndos-task--view-timer nil)
       (when (or bndos-task--view-dirty bndos-task--fold-dirty)
-        ;; Timers can also run when a command waits for a process or in a
-        ;; minibuffer. Yield to that command and any queued input first.
-        (if (or bndos-task--command-running (input-pending-p) (> (recursion-depth) 0))
+        (if (bndos-task--input-busy-p)
             (setq bndos-task--view-timer
                   (run-at-time 0.1 nil #'bndos-task--update-view buffer))
           (if (and bndos-task--view-dirty (zerop (bndos-task--update-delay)))
@@ -982,7 +994,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (pcase-dolist (`(,window ,point ,start) windows)
       (set-window-point window (bndos-task--restore-position point))
       (set-window-start window (bndos-task--restore-position start) t))
-    (set-buffer-modified-p nil)))
+    (set-buffer-modified-p nil))
+  (run-hooks 'bndos-task-dashboard-render-hook))
 
 (defun bndos-task--heading-position (key &optional property)
   (save-excursion
@@ -1195,11 +1208,9 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (bndos-task-agent-open (bndos-task--key-at-point))))
 
 (defun bndos/task-dashboard-canvas ()
-  "Open the canvas of the selected session."
+  "Show the selected session's canvas beside this dashboard."
   (interactive)
-  (let ((id (plist-get (bndos-task--session-at-point) :id)))
-    (unless id (user-error "No session on this line"))
-    (bndos/task-canvas id)))
+  (bndos-task-canvas-preview))
 
 (defun bndos/task-dashboard-permission ()
   "Answer the selected session's current permission request."

@@ -80,12 +80,19 @@ an uncertain receipt. The leader CLI is =scindo-sessions task --help=.
 
 Run =doom sync= to install the pinned Agent UI and vui packages. Attach
 with =v= to see the canvas below agent-shell. From the shell, =C-c C-v=
-reopens the canvas. For a session started in Swivelnode, press =c= on
-its row in either dashboard or select its ID with =M-x bndos/task-canvas=.
+reopens the canvas. Press =c= on a session row in either dashboard to
+open the side preview. It switches canvases when point settles on a
+different session. Use =C-x o= to enter the preview and =q= to close it.
+=M-x bndos/task-canvas= opens a canvas by session ID.
+
+The canvas header identifies its task or standalone session and shows
+the harness, state, and last activity. From the canvas, =v= opens its
+agent shell, =R= opens its review, and =D= visits its dashboard row.
 
 The canvas follows Scindo's event stream and resumes from the last
-received event after a disconnect. Each named canvas has a foldable
-section. Press =g= to reload from the daemon. On a question, move to
+received event after a disconnect. Named canvases have foldable
+sections. A lone default canvas opens directly into its components.
+Press =g= to reload from the daemon. On a question, move to
 =Answer= and press =RET= to enter your response. Answers from either
 Emacs or Swivelnode appear in both clients and remove the answer button.
 
