@@ -13,7 +13,7 @@
 (setq bndos-diff-review-base-function #'bndos-task-git-saved-base-sync)
 
 (use-package! bndos-task-dashboard
-  :commands (bndos/task-dashboard bndos/task-select bndos/task-start bndos/task-review-here
+  :commands (bndos/task-dashboard bndos/task-dashboard-all bndos/task-select bndos/task-start bndos/task-review-here
              bndos/task-review-tree
              bndos/task-agent-here bndos/task-adopt bndos/task-set-parent bndos/task-add-project
              bndos/task-project-config bndos/task-session-config bndos/task-teardown))
@@ -25,7 +25,8 @@
 
 (map! :leader
       (:prefix ("g w" . "worktree tasks")
-       :desc "Dashboard"        "w" #'bndos/task-dashboard
+       :desc "Project dashboard" "w" #'bndos/task-dashboard
+       :desc "All projects dashboard" "W" #'bndos/task-dashboard-all
        :desc "Select task"      "s" #'bndos/task-select
        :desc "Start task"       "n" #'bndos/task-start
        :desc "Review this tree" "r" #'bndos/task-review-here
@@ -53,6 +54,9 @@
       :n "g r"   #'bndos/task-dashboard-refresh
       :n "v"     #'bndos/task-dashboard-agent
       :n "o"     #'bndos/task-dashboard-workspace
+      :n "P"     #'bndos/task-dashboard-toggle-filter
+      :n "F"     #'bndos/task-dashboard-toggle-gone
+      :n "S"     #'bndos/task-dashboard-toggle-sort
       :n "i"     #'bndos/task-dashboard-instruct
       :n "+"     #'bndos/task-start
       :n "x"     #'bndos/task-dashboard-forget

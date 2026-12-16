@@ -18,6 +18,7 @@ Emacs reads its bearer token from =~/.scindo/sessions/token= and uses
 | Key         | Command                    | Action                            |
 |-------------+----------------------------+-----------------------------------|
 | =SPC g w w= | =bndos/task-dashboard=     | Show project tasks and sessions   |
+| =SPC g w W= | =bndos/task-dashboard-all= | Show all projects and sessions    |
 | =SPC g w s= | =bndos/task-select=        | Open a task's review              |
 | =SPC g w n= | =bndos/task-start=         | Start a worktree and session      |
 | =SPC g w r= | =bndos/task-review-here=   | Review the current worktree       |
@@ -30,9 +31,21 @@ Emacs reads its bearer token from =~/.scindo/sessions/token= and uses
 | =SPC g w c= | =bndos/task-session-config= | Edit task session defaults     |
 | =SPC g w x= | =bndos/task-teardown=      | Preview teardown and confirm      |
 
-In the dashboard, =RET= opens the review, =o= switches to its worktree,
+Open =SPC g w w= from a project's checkout or linked worktree to reuse its
+=*tasks: PROJECT*= buffer. With Doom workspaces enabled, the buffer opens
+in the primary checkout's project workspace. Outside a recognized project,
+=SPC g w w= falls back to the grouped =*tasks*= dashboard.
+
+In the all-projects dashboard, press =RET= on a project heading to open
+its own buffer or =P= to filter the grouped view to that project. In a
+project buffer, =P= opens the grouped dashboard. Each buffer remembers its
+cursor, folds, and view settings independently. Press =F= to show or hide
+gone tasks, =S= to reverse the branch order within stacks, and =g r= to
+refresh the current view. Scindo also streams live updates to each view.
+
+On a task row, =RET= opens the review and =o= switches to its worktree.
 =v= opens agent-shell, and =!= answers the selected session's permission.
-=P= toggles the project filter. In the gone section, =w= restores an
+In the gone section, =w= restores an
 eligible checkout and =x= archives the task. =X= previews teardown from a
 live task row. Scindo requires merged PR evidence before removing a
 clean checkout and retains the branch.
