@@ -16,38 +16,127 @@
 (defun bndos-task-stack--operation-label (operation)
   (replace-regexp-in-string "_" " " (capitalize (plist-get operation :action))))
 
-(defun bndos-task-stack--render-plan (plan)
-  (bndos-task-preview-heading "Branch moves")
+(defvar-local bndos-task-stack--undo nil)
+
+(define-derived-mode bndos-task-stack-mode bndos-task-preview-mode "Stack Plan"
+  "Review a proposed or journaled stack change."
+  (add-to-invisibility-spec 'bndos-stack-commands))
+
+(keymap-set bndos-task-stack-mode-map "u"
+            (lambda ()
+              (interactive)
+              (if bndos-task-stack--undo (funcall bndos-task-stack--undo)
+                (user-error "Undo is available after the operation completes"))))
+
+(defun bndos-task-stack--ref-label (ref)
+  (cond ((null ref) "—")
+        ((string-match-p "\\`[[:xdigit:]]\\{40,64\\}\\'" ref) (substring ref 0 8))
+        (t (string-remove-prefix "refs/heads/" ref))))
+
+(defun bndos-task-stack--title (plan)
+  (let* ((action (bndos-task-get plan :operation :action))
+         (moves (plist-get plan :moves))
+         (move (car moves))
+         (branch (or (plist-get move :old_branch) (plist-get move :new_branch)))
+         (parent (bndos-task-stack--ref-label (plist-get move :new_parent))))
+    (pcase action
+      ("retarget" (format "Move %s from %s onto %s" branch
+                          (bndos-task-stack--ref-label (plist-get move :old_parent)) parent))
+      ("rename" (if (cdr moves) "Rename stack branches"
+                  (format "Rename %s to %s" branch (plist-get move :new_branch))))
+      ("switch_branch" (format "Switch from %s to %s" branch (plist-get move :new_branch)))
+      ("insert" (format "Insert %s into the stack" branch))
+      ("remove_layer" "Remove a layer from the stack")
+      ("reorder" "Reorder the stack")
+      ("restack" (format "Restack %s" branch))
+      ("split" "Split the layer into two branches")
+      ("fold" "Fold a layer into its parent")
+      ("undo" (if (cdr moves) "Undo the stack change" (format "Restore %s" branch)))
+      (_ "Stack change"))))
+
+(defun bndos-task-stack--replay (repo plan move)
+  "Read the original commit subjects using the daemon's pinned replay range."
+  (when-let* ((command (seq-find
+                        (lambda (command)
+                          (and (equal (plist-get move :worktree) (plist-get command :cwd))
+                               (member "rebase" (plist-get command :argv))
+                               (member "--onto" (plist-get command :argv))))
+                        (plist-get plan :commands)))
+              (base (nth 2 (member "--onto" (plist-get command :argv))))
+              (head (plist-get move :old_head)))
+    (let ((default-directory (file-name-as-directory repo)))
+      (with-temp-buffer
+        (if (zerop (process-file "git" nil '(t nil) nil "log" "--reverse" "--no-merges"
+                                 "--format=%h %s" (concat base ".." head) "--"))
+            (cons t (split-string (buffer-string) "\n" t))
+          (cons nil nil))))))
+
+(defun bndos-task-stack--render-moves (repo plan)
   (dolist (move (plist-get plan :moves))
-    (insert (propertize (format "%s → %s%s\n" (or (plist-get move :old_branch) "—")
-                               (or (plist-get move :new_branch) "—")
-                               (if (plist-get move :archived) "  [archived]" ""))
-                        'face 'bold)
-            (format "  Task %s\n  %s\n" (plist-get move :task_id) (plist-get move :worktree)))
-    (dolist (field '(("Parent" :old_parent :new_parent)
-                     ("Base" :old_base :new_base)
-                     ("Tip" :old_head :new_head)))
-      (pcase-let ((`(,label ,old ,new) field))
-        (insert (format "  %-6s %s → %s\n" label (or (plist-get move old) "—")
-                        (or (plist-get move new) "—")))))
-    (insert "\n"))
-  (bndos-task-preview-heading "Git commands")
-  (cl-loop for command in (plist-get plan :commands)
-           for n from 1
-           do (insert (format "%d. %s\n   %s\n" n (plist-get command :cwd)
-                              (mapconcat #'shell-quote-argument (plist-get command :argv) " ")))
-           when (plist-get command :env)
-           do (insert "   Environment: "
-                      (cl-loop for (key value) on (plist-get command :env) by #'cddr
-                               collect (format "%s=%s" (substring (symbol-name key) 1)
-                                               (shell-quote-argument value)) into fields
-                               finally return (string-join fields " "))
-                      "\n")))
+    (let* ((before (plist-get move :old_branch))
+           (after (plist-get move :new_branch))
+           (replay (bndos-task-stack--replay repo plan move)))
+      (insert (propertize (if (and before after (not (equal before after)))
+                              (format "%s → %s" before after)
+                            (or after before))
+                          'face 'bold)
+              (if (plist-get move :archived) "  [archived]\n" "\n")
+              (format "  Parent  %s → %s\n"
+                      (bndos-task-stack--ref-label (plist-get move :old_parent))
+                      (bndos-task-stack--ref-label (plist-get move :new_parent)))
+              (propertize (concat "  " (file-relative-name (plist-get move :worktree) repo) "\n")
+                          'face 'shadow))
+      (when replay
+        (if (car replay)
+            (progn
+              (insert (format "  Replay %d %s\n" (length (cdr replay))
+                              (if (= (length (cdr replay)) 1) "commit" "commits")))
+              (dolist (commit (seq-take (cdr replay) 6))
+                (insert "    " (bndos-task-view-line commit) "\n"))
+              (when (> (length (cdr replay)) 6)
+                (insert (format "    … and %d more\n" (- (length (cdr replay)) 6)))))
+          (insert (propertize "  Commit subjects unavailable for this replay.\n" 'face 'warning))))
+      (insert "\n"))))
+
+(defun bndos-task-stack--render-commands (repo commands)
+  (when commands
+    (let ((body (make-overlay (point) (point)))
+          (label (format "Commands (%d)" (length commands))))
+      (bndos-task-preview-button
+       label (lambda ()
+               (overlay-put body 'invisible
+                            (unless (overlay-get body 'invisible) 'bndos-stack-commands))))
+      (insert "\n")
+      (let ((start (point)))
+        (cl-loop for command in commands
+                 for n from 1
+                 do (insert (format "\n%d. %s\n   %s\n" n (file-relative-name (plist-get command :cwd) repo)
+                                    (mapconcat #'shell-quote-argument (plist-get command :argv) " ")))
+                 when (plist-get command :env)
+                 do (insert "   Environment: "
+                            (cl-loop for (key value) on (plist-get command :env) by #'cddr
+                                     collect (format "%s=%s" (substring (symbol-name key) 1)
+                                                     (shell-quote-argument value)) into fields
+                                     finally return (string-join fields " "))
+                            "\n"))
+        (move-overlay body start (point))
+        (overlay-put body 'evaporate t)
+        (overlay-put body 'invisible 'bndos-stack-commands)))))
+
+(defun bndos-task-stack--warning (repo problem)
+  (let* ((directory (file-name-as-directory repo))
+         (parent (file-name-directory (directory-file-name directory))))
+    (replace-regexp-in-string
+     "\\b[[:xdigit:]]\\{40,64\\}\\b" (lambda (id) (substring id 0 8))
+     (replace-regexp-in-string (regexp-quote parent) "../"
+                               (replace-regexp-in-string (regexp-quote directory) "./" problem t t)
+                               t t)
+     t t)))
 
 (defun bndos-task-stack--render-conflict (buffer repo id conflict)
   (bndos-task-preview-heading (format "Conflict in %s" (plist-get conflict :branch)))
   (let ((worktree (plist-get conflict :worktree)))
-    (insert worktree "\n")
+    (insert (file-relative-name worktree repo) "\n")
     (dolist (path (plist-get conflict :files))
       (insert "  ")
       (bndos-task-preview-button path (lambda () (find-file (expand-file-name path worktree))))
@@ -60,22 +149,28 @@
   (insert "    ")
   (bndos-task-preview-button "Hand to task agent"
     (lambda () (bndos-task-stack--submit buffer repo (list :action "handoff" :id id))))
-  (when-let* ((prompt (plist-get conflict :prompt_id)))
-    (insert (format "\nHandoff prompt %s" prompt)))
+  (when (plist-get conflict :prompt_id)
+    (insert "\nHanded to the task agent."))
   (insert "\nStage the resolutions in this worktree before continuing.\n"))
 
 (defun bndos-task-stack--render-result (buffer repo result)
   (let ((id (plist-get result :id))
         (state (plist-get result :state))
         (plan (plist-get result :plan)))
+    (setq bndos-task-stack--undo
+          (when (equal state "completed")
+            (lambda () (bndos-task-stack-preview repo (list :action "undo" :id id)))))
     (bndos-task-preview-render
-     (format "Stack operation · %s" (capitalize (replace-regexp-in-string "_" " " state)))
+     (cond ((equal state "undone") "Stack change undone")
+           ((equal state "aborted") "Stack change aborted")
+           (t (bndos-task-stack--title plan)))
      (lambda ()
-       (insert (format "%s\n%d of %d steps applied · %d restored\n\n" id
+       (insert (format "%s · %d of %d steps applied · %d restored\n\n"
+                       (capitalize (replace-regexp-in-string "_" " " state))
                        (or (plist-get result :applied_steps) 0) (length (plist-get plan :moves))
                        (or (plist-get result :restored_steps) 0)))
        (when-let* ((problem (plist-get result :error)))
-         (insert (propertize problem 'face 'warning) "\n\n"))
+         (insert (propertize (bndos-task-stack--warning repo problem) 'face 'warning) "\n\n"))
        (when-let* ((conflict (plist-get result :conflict)))
          (bndos-task-stack--render-conflict buffer repo id conflict))
        (when (member state '("conflict" "failed" "running" "completing" "aborting"))
@@ -91,13 +186,22 @@
               buffer repo (bndos-task-stack--request repo (list :action "status" :id id)))))
          (insert "\n"))
        (insert "\n")
-       (bndos-task-stack--render-plan plan)))))
+       (if (member state '("undone" "aborted"))
+           (dolist (move (plist-get plan :moves))
+             (when-let* ((branch (plist-get move :old_branch)))
+               (insert (format "  %s · parent %s\n" branch
+                               (bndos-task-stack--ref-label (plist-get move :old_parent))))))
+         (bndos-task-stack--render-moves repo plan))
+       (when bndos-task-stack--undo
+         (insert "Backup kept, undo with u.\n\n"))
+       (unless (member state '("aborted" "undone"))
+         (bndos-task-stack--render-commands repo (plist-get plan :commands)))))))
 
 (defun bndos-task-stack--submit (buffer repo operation)
   (with-current-buffer buffer
     (bndos-task-preview-render
      (format "%s · waiting for Scindo" (bndos-task-stack--operation-label operation))
-     (lambda () (insert repo "\n"))))
+     (lambda () (insert "Applying the change…\n"))))
   (bndos-task-stack--request
    repo operation t
    (lambda (result problem)
@@ -114,7 +218,7 @@
                (bndos-task-preview-render
                 "Stack request failed"
                 (lambda ()
-                  (insert (propertize problem 'face 'warning) "\n\n")
+                  (insert (propertize (bndos-task-stack--warning repo problem) 'face 'warning) "\n\n")
                   (bndos-task-preview-button "Check journal"
                     (lambda () (bndos-task-stack--open-journal repo (plist-get operation :id))))))
              (bndos-task-stack--render-result buffer repo result)))
@@ -122,12 +226,27 @@
 
 (defun bndos-task-stack-preview (repo operation)
   "Display Scindo's plan for OPERATION in REPO and offer to apply it."
-  (let* ((result (bndos-task-stack--request repo operation))
-         (title (format "%s · stack preview" (bndos-task-stack--operation-label operation))))
-    (bndos-task-preview-open
-     "*Stack preview*" title
-     (lambda () (bndos-task-stack--render-plan (plist-get result :plan)))
-     (lambda (buffer) (bndos-task-stack--submit buffer repo operation)))))
+  (condition-case err
+      (let ((plan (plist-get (bndos-task-stack--request repo operation) :plan)))
+        (bndos-task-preview-open
+         "*Stack preview*" (bndos-task-stack--title plan)
+         (lambda ()
+           (bndos-task-stack--render-moves repo plan)
+           (if (equal (plist-get operation :action) "undo")
+               (insert "Restore the branches from their backups.\n\n")
+             (insert "Backups are kept on apply. Undo with u from the completed operation.\n\n"))
+           (bndos-task-stack--render-commands repo (plist-get plan :commands)))
+         (lambda (buffer) (bndos-task-stack--submit buffer repo operation))
+         #'bndos-task-stack-mode))
+    (user-error
+     (bndos-task-preview-open
+      "*Stack preview*" "Stack change blocked"
+      (lambda ()
+        (insert (propertize (bndos-task-stack--warning
+                             repo (string-remove-prefix "Scindo HTTP 400: " (error-message-string err)))
+                            'face 'warning)
+                "\n"))
+      nil #'bndos-task-stack-mode))))
 
 (defun bndos-task-stack--repo ()
   (or (bndos-task--current-repo)
@@ -228,7 +347,7 @@
   (let ((result (if id (bndos-task-stack--request repo (list :action "status" :id id))
                   (or (bndos-task-stack--latest repo)
                       (user-error "No known stack operation here. Use J to look up an ID.")))))
-    (with-current-buffer (bndos-task-preview-open "*Stack operation*" "Stack operation" #'ignore)
+    (with-current-buffer (bndos-task-preview-open "*Stack operation*" "Stack operation" #'ignore nil #'bndos-task-stack-mode)
       (bndos-task-stack--render-result (current-buffer) repo result))))
 
 (defun bndos-task-stack-journal ()

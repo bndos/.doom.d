@@ -10,7 +10,13 @@
       (goto-char pos))))
 
 (defun bndos-test-actions-state (id state)
-  (bndos-proc-wait (lambda () (equal state (plist-get (bndos-test-scindo-status id) :state))) 15))
+  (bndos-proc-wait
+   (lambda ()
+     (let ((session (bndos-test-scindo-status id)))
+       (when (and (equal (plist-get session :state) "failed") (not (equal state "failed")))
+         (ert-fail (or (plist-get session :state_reason) "Session failed")))
+       (equal state (plist-get session :state))))
+   60))
 
 (defun bndos-test-actions-confirm (&rest _)
   t)
@@ -25,6 +31,7 @@
 
 (defun bndos-test-actions-apply (buffer)
   (with-current-buffer buffer
+    (unless bndos-task-preview--apply (ert-fail (buffer-substring-no-properties (point-min) (point-max))))
     (cl-letf (((symbol-function 'yes-or-no-p) #'bndos-test-actions-confirm))
       (bndos-task-preview-apply))))
 
@@ -128,35 +135,54 @@
            (task (bndos-test-scindo-start repo "feature"))
            (id (plist-get task :id))
            (worktree (plist-get task :worktree))
-           dash preview undo)
+           dash preview undo blocked)
       (unwind-protect
           (save-window-excursion
+            (should (bndos-test-actions-state (plist-get task :session_id) "idle"))
             (bndos-test-commit upstream "upstream" "extra" "new upstream\n")
             (bndos-test-commit worktree "feature" "feature" "work\n")
-            (let ((original (bndos-test-git worktree "rev-parse" "HEAD")))
+            (let ((original (bndos-test-git worktree "rev-parse" "HEAD"))
+                  (operation (list :action "retarget" :target id :parent "upstream")))
+              (let ((dirty (bndos-test-write worktree "unfinished.txt" "draft")))
+                (unwind-protect
+                    (progn
+                      (setq blocked (bndos-task-stack-preview repo operation))
+                      (with-current-buffer blocked
+                        (should-not bndos-task-preview--apply)
+                        (should (string-match-p "uncommitted changes" (buffer-string)))
+                        (should-not (string-match-p (regexp-quote repo) (buffer-string)))))
+                  (delete-file dirty)))
               (setq dash (bndos-task--open-dashboard repo))
               (should (bndos-proc-wait (lambda () (bndos-test-actions-select dash id t)) 15))
               (with-current-buffer dash
                 (should (eq (key-binding (kbd "K")) 'bndos/task-dashboard-stack-menu))
                 (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "upstream")))
                   (setq preview (bndos-task-stack-retarget))))
-              (should (bndos-test-actions-text preview "main → refs/heads/upstream"))
-              (should (bndos-test-actions-text preview "rebase"))
+              (should (bndos-test-actions-text preview "Move feature from main onto upstream"))
+              (should (bndos-test-actions-text preview "Replay 1 commit"))
+              (with-current-buffer preview
+                (let ((rebase (save-excursion (search-forward " rebase ") (1- (point))))
+                      (commands (save-excursion (search-forward "Commands (") (button-at (1- (point))))))
+                  (should (invisible-p rebase))
+                  (button-activate commands)
+                  (should-not (invisible-p rebase))
+                  (button-activate commands)
+                  (should (invisible-p rebase))))
               (should (equal (bndos-test-git worktree "rev-parse" "HEAD") original))
               (bndos-test-actions-apply preview)
-              (should (bndos-test-actions-text preview "Stack operation · Completed"))
+              (should (bndos-test-actions-text preview "Backup kept, undo with u"))
               (should (equal (bndos-test-git worktree "rev-parse" "HEAD^")
                              (bndos-test-git upstream "rev-parse" "HEAD")))
               ;; A fresh Emacs can discover the operation through its backup refs.
               (let ((bndos-task-stack--receipts (make-hash-table :test #'equal)))
                 (with-current-buffer dash (setq undo (bndos-task-stack-undo))))
-              (should (bndos-test-actions-text undo "refs/heads/upstream → main"))
+              (should (bndos-test-actions-text undo "upstream → main"))
               (bndos-test-actions-apply undo)
-              (should (bndos-test-actions-text undo "Stack operation · Undone"))
+              (should (bndos-test-actions-text undo "Stack change undone"))
               (should (equal (bndos-test-git worktree "rev-parse" "HEAD") original))
               (should (equal (plist-get (bndos-task-api-project "status" repo :target id) :parent)
                              "main"))))
-        (bndos-test-actions-cleanup dash preview undo)))))
+        (bndos-test-actions-cleanup dash preview undo blocked)))))
 
 (ert-deftest bndos-dashboard-actions-conflict-and-abort ()
   (bndos-test-with-repo repo
@@ -165,6 +191,7 @@
            (id (plist-get task :id))
            (worktree (plist-get task :worktree))
            preview)
+      (should (bndos-test-actions-state (plist-get task :session_id) "idle"))
       (bndos-test-commit upstream "upstream" "src/a.txt" "upstream\n")
       (bndos-test-commit worktree "conflict" "src/a.txt" "conflict\n")
       (let ((original (bndos-test-git worktree "rev-parse" "HEAD")))
@@ -181,7 +208,7 @@
                     (should (assoc text buttons)))
                   (cl-letf (((symbol-function 'yes-or-no-p) #'bndos-test-actions-confirm))
                     (button-activate (cdr (assoc "Abort" buttons))))))
-              (should (bndos-test-actions-text preview "Stack operation · Aborted"))
+              (should (bndos-test-actions-text preview "Stack change aborted"))
               (should (equal (bndos-test-git worktree "rev-parse" "HEAD") original))
               (should (equal (bndos-test-git worktree "status" "--porcelain") "")))
           (bndos-test-actions-cleanup preview))))))
