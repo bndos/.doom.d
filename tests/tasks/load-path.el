@@ -9,5 +9,8 @@
   (dolist (dir '("modules/bndos/git/lisp" "modules/bndos/git/lisp/diff-review"
                  "modules/bndos/tasks/lisp"))
     (add-to-list 'load-path (expand-file-name dir doomdir))))
+(dolist (var '("BNDOS_TEST_AGENT_UI_DIR" "BNDOS_TEST_VUI_DIR"))
+  (when-let* ((dir (getenv var)))
+    (add-to-list 'load-path dir)))
 (setq byte-compile-warnings '(not obsolete docstrings))
 (setq native-comp-enable-subr-trampolines nil)

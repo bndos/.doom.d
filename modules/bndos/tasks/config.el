@@ -18,6 +18,9 @@
              bndos/task-agent-here bndos/task-adopt bndos/task-set-parent bndos/task-add-project
              bndos/task-project-config bndos/task-session-config bndos/task-teardown))
 
+(use-package! bndos-task-canvas
+  :commands bndos/task-canvas)
+
 ;; Tells of an agent waiting for a permission when no shell here shows it.
 (use-package! bndos-task-watch
   :commands bndos-task-watch-mode
@@ -53,6 +56,7 @@
       :n "q"     #'quit-window
       :n "g r"   #'bndos/task-dashboard-refresh
       :n "v"     #'bndos/task-dashboard-agent
+      :n "c"     #'bndos/task-dashboard-canvas
       :n "o"     #'bndos/task-dashboard-workspace
       :n "P"     #'bndos/task-dashboard-toggle-filter
       :n "F"     #'bndos/task-dashboard-toggle-gone

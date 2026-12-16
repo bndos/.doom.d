@@ -45,13 +45,14 @@ export SCINDO_SESSIONS_DIR="$root/state" SCINDO_SESSIONS_BIN="$scindo"
 export BNDOS_TEST_FORGE_APPROVAL="$root/approval"
 printf '%s\n' 'fixture-only-approval-credential-0123456789' > "$BNDOS_TEST_FORGE_APPROVAL"
 printf '%s' '{}' > "$SCINDO_TEST_FORGE"
-python3 - "$fixtures/peer.py" > "$root/harnesses.json" <<'PY'
+python3 - "$fixtures/peer.py" "$scindo" > "$root/harnesses.json" <<'PY'
 import json
 import sys
 peer = sys.argv[1]
 json.dump({
     "stub": {"protocol": "acp", "program": "python3", "args": [peer, "acp", "unique"],
              "allowed_mcp": {"docs": {"transport": "http", "url": "https://fixture.example/mcp"}}},
+    "canvas": {"protocol": "acp", "program": "python3", "args": [peer, "acp", sys.argv[2], "unique"]},
     "reviewer": {"protocol": "codex", "program": "python3", "args": [peer, "codex", "unique"]},
 }, sys.stdout)
 PY
@@ -74,7 +75,8 @@ if [[ ${1:-} == --private ]]; then
 else
   EMACS="$emacs" "$timeout" 90 "$here/compile.sh"
   "$timeout" 90 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
-    -l bndos-scindo-tests --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") t))'
+    -l bndos-scindo-tests -l bndos-task-canvas-tests \
+    --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") t))'
   "$timeout" 240 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
     -l bndos-core-tests -l bndos-review-tests -l bndos-diff-review-tests -l bndos-changes-tests \
     -l bndos-outbox-tests -l bndos-skill-tests \
