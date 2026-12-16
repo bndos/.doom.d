@@ -31,7 +31,8 @@ Emacs reads its bearer token from =~/.scindo/sessions/token= and uses
 | =SPC g w x= | =bndos/task-teardown=      | Preview teardown and confirm      |
 
 In the dashboard, =RET= opens the review, =o= switches to its worktree,
-=v= opens agent-shell, and =!= answers the selected session's permission.
+=v= opens agent-shell, =c= opens the session canvas, and =!= answers the
+selected session's harness permission.
 =P= toggles the project filter. In the gone section, =w= restores an
 eligible checkout and =x= archives the task. =X= previews teardown from a
 live task row. Scindo requires merged PR evidence before removing a
@@ -55,6 +56,32 @@ Scindo drafts. To send selected drafts, configure
 =bndos-task-forge-approval-file= with the operator credential configured
 on the daemon, then use =bndos-review-send=. The same command reconciles
 an uncertain receipt. The leader CLI is =scindo-sessions task --help=.
+
+* Session canvases
+
+Run =doom sync= to install the pinned Agent UI and vui packages. Attach
+with =v= to see the canvas below agent-shell. From the shell, =C-c C-v=
+reopens the canvas. For a session started in Swivelnode, press =c= on
+its dashboard row or select its ID with =M-x bndos/task-canvas=.
+
+The canvas follows Scindo's event stream and resumes from the last
+received event after a disconnect. Each named canvas has a foldable
+section. Press =g= to reload from the daemon. On a question, move to
+=Answer= and press =RET= to enter your response. Answers from either
+Emacs or Swivelnode appear in both clients and remove the answer button.
+
+Managed agents publish to the daemon through =scindo-sessions canvas=
+or the daemon's =scindo_canvas= MCP server. Emacs uses Agent UI for
+drawing and sends answers through Scindo's permissions endpoint.
+File lists and timelines appear as tables. Diffs, Markdown, and image
+references appear as text. Image references and displayed file paths
+are inert.
+
+The canvas ERT tests run with =tests/tasks/run-tests.sh= from the Doom
+config root. Use =SCINDO_SESSIONS_BIN= to select a canvas-capable
+Scindo build. The suite uses Doom's installed packages by default.
+=BNDOS_TEST_AGENT_UI_DIR= and =BNDOS_TEST_VUI_DIR= can point to separate
+checkouts of the pinned Lisp packages.
 
 * Migrate
 
