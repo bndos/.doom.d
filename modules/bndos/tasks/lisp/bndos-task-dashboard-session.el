@@ -2,6 +2,7 @@
 
 (require 'bndos-task-dashboard)
 (require 'bndos-task-dashboard-preview)
+(require 'bndos-task-watch)
 (require 'transient)
 
 (defun bndos-task-session--path (id)
@@ -59,7 +60,6 @@
 (defun bndos-task-session-unbind () (interactive) (bndos-task-session-action "unbind"))
 
 (defun bndos-task-session--open-view (view)
-  (require 'bndos-task-watch)
   (bndos-task-watch-mode 1)
   (let ((buffer (get-buffer-create (format "*tasks: %s*" view))))
     (with-current-buffer buffer

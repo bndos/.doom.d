@@ -6,7 +6,10 @@
 
 (defvar-keymap bndos-task-preview-mode-map
   :parent special-mode-map
-  "a" #'bndos-task-preview-apply)
+  "a" #'bndos-task-preview-apply
+  "TAB" #'forward-button
+  "<backtab>" #'backward-button
+  "RET" #'push-button)
 
 (define-derived-mode bndos-task-preview-mode special-mode "Task Preview"
   "Read a daemon preview and confirm its operation."
@@ -22,7 +25,10 @@
   "Render TITLE and call RENDER in the current preview buffer."
   (let ((inhibit-read-only t))
     (erase-buffer)
-    (setq bndos-task-preview--apply apply)
+    (setq bndos-task-preview--apply apply
+          header-line-format
+          (propertize (if apply "  a Apply   TAB buttons   q close" "  TAB buttons   q close")
+                      'face 'shadow))
     (insert (propertize title 'face 'bndos-task-view-title) "\n\n")
     (funcall render)
     (when apply

@@ -13,6 +13,7 @@
 (declare-function projectile-project-root "ext:projectile")
 (declare-function bndos-task-watch-mode "bndos-task-watch")
 (declare-function bndos-task-watch-project "bndos-task-watch")
+(autoload 'bndos/task-dashboard-stack-menu "bndos-task-dashboard-stack" nil t)
 (autoload 'bndos/task-dashboard-session-menu "bndos-task-dashboard-session" nil t)
 (autoload 'bndos-task-canvas-preview "bndos-task-canvas")
 (declare-function persp-add-buffer "ext:persp-mode")
@@ -404,6 +405,9 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defvar-local bndos-task--rows nil "Rows from this dashboard's last inventory.")
 (defvar-local bndos-task--view-snapshot nil "Latest snapshot for this dashboard.")
 (defvar-local bndos-task--view-source nil "Unadapted dashboard snapshot.")
+(defvar-local bndos-task--tree-links nil)
+(defvar-local bndos-task--tree-keys nil)
+(defvar-local bndos-task--tree-request nil)
 (defvar-local bndos-task--view-sessions nil)
 (defvar-local bndos-task--dashboard-view nil "Non-active session view, or nil.")
 (defvar-local bndos-task--earlier-pages nil)
@@ -421,6 +425,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   :parent magit-section-mode-map
   "RET"     #'bndos/task-dashboard-review
   "o"       #'bndos/task-dashboard-workspace
+  "K"       #'bndos/task-dashboard-stack-menu
   "L"       #'bndos/task-dashboard-session-menu
   "v"       #'bndos/task-dashboard-agent
   "c"       #'bndos/task-dashboard-canvas
@@ -479,10 +484,17 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defun bndos-task--row-branch (row)
   (or (bndos-task-get row :record :branch) (bndos-task-get row :record :worktree :handle) "?"))
 
-(defun bndos-task--row-parent (row)
-  (let ((parent (or (plist-get row :base) (bndos-task-get row :record :base :ref))))
-    (unless (member parent '(nil "none" "?")) parent)))
+(defun bndos-task--row-topology (row)
+  (let ((key (plist-get row :key)))
+    (or (and bndos-task--tree-links (gethash key bndos-task--tree-links))
+        (and bndos-task--task-details
+             (plist-get (gethash key bndos-task--task-details) :task))
+        (bndos-task-get row :record :scindo))))
 
+(defun bndos-task--row-parent (row)
+  (let ((parent (or (plist-get row :base) (plist-get (bndos-task--row-topology row) :parent))))
+    (unless (member parent '(nil "none" "?"))
+      (string-remove-prefix "refs/heads/" parent))))
 
 (defun bndos-task--review-summary (row)
   (let* ((task (bndos-task-get row :record :scindo))
@@ -708,12 +720,18 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defun bndos-task--view-project-body (repo rows earlier sessions shown-earlier widths page)
   (let* ((branches (mapcar #'bndos-task--row-branch rows))
          (earlier-branches (mapcar #'bndos-task--row-branch earlier))
+         (hidden-parents
+          (delete-dups
+           (append earlier-branches
+                   (cl-loop for row in rows
+                            when (plist-get (bndos-task--row-topology row) :parent_task_id)
+                            collect (bndos-task--row-parent row)))))
          (by-parent (seq-group-by #'bndos-task--row-parent rows))
          (bases (sort (seq-remove (lambda (base) (or (null base) (member base branches)))
                                   (mapcar #'car by-parent))
                       #'bndos-task--branch-less-p))
          seen)
-    (cl-labels ((tree (parent indent)
+    (cl-labels ((tree (parent indent &optional roots)
                   (let ((kids (sort (copy-sequence (cdr (assoc parent by-parent)))
                                     #'bndos-task--row-less-p)))
                     (cl-loop while kids
@@ -723,22 +741,21 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                              (let ((continuation (concat indent (if kids "│  " "   "))))
                                (push row seen)
                                (vui-fragment
-                                (bndos-task--view-task row (concat indent (if kids "├─ " "└─ "))
-                                                       continuation widths repo)
-                                (tree (bndos-task--row-branch row) continuation)))))))
+                                (bndos-task--view-task row (if roots indent (concat indent (if kids "├─ " "└─ ")))
+                                                       (if roots (concat indent "   ") continuation)
+                                                       widths repo)
+                                (tree (bndos-task--row-branch row) (if roots indent continuation))))))))
       (vui-fragment
        (when (or rows shown-earlier sessions) (bndos-task--view-column-headings widths))
        (cl-loop for base in bases
                 collect (vui-fragment
-                         (vui-text (concat "    " base (if (member base earlier-branches) " (earlier)" ""))
+                         (vui-text (concat "    " base
+                                                  (if (member base hidden-parents) " (earlier)" ""))
                            :face 'shadow)
                          (vui-newline) (tree base "    ")))
        (when (assoc nil by-parent)
          (if (hash-table-p bndos-task--view-source)
-             (cl-loop for row in (sort (copy-sequence (cdr (assoc nil by-parent)))
-                                       #'bndos-task--row-less-p)
-                      do (push row seen)
-                      collect (bndos-task--view-task row "    " "    " widths repo))
+             (tree nil "    " t)
            (vui-fragment (vui-text "    No recorded parent" :face 'shadow)
                          (vui-newline) (tree nil "    "))))
        ;; Keep every task reachable even if its recorded parents form a cycle.
@@ -1122,7 +1139,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                   (propertize (concat " " bndos-task--problem) 'face 'warning)
                 (propertize (if bndos-task--dashboard-view
                                 "  L Session   g r refresh   q close"
-                              "  L Session   RET review   TAB details   v agent   c canvas   + start")
+                              "  L Session   K Stack   RET review   TAB details   v agent   c canvas   + start")
                             'face 'shadow))))
       (unless (and bndos-task--view-instances
                    (equal-including-properties parts bndos-task--rendered-parts))
@@ -1204,6 +1221,52 @@ opens unseen for it.  In a pr-review buffer, its own tree."
           (when project (concat "?project=" (bndos-task-api-segment (directory-file-name project))))
           (when view (concat (if project "&" "?") "view=" (bndos-task-api-segment view)))))
 
+(defun bndos-task--refresh-tree-links (&optional force)
+  "Hydrate missing parent links in a compact dashboard, off the render path."
+  (when (and (hash-table-p bndos-task--view-source) (not bndos-task--dashboard-view))
+    (let* ((tasks (cl-loop for row in bndos-task--rows
+                           for task = (bndos-task-get row :record :scindo)
+                           unless (plist-member task :parent)
+                           collect task))
+           (keys (seq-group-by
+                  #'car (mapcar (lambda (task) (list (plist-get task :repo)
+                                                     (plist-get task :id)
+                                                     (plist-get task :branch)))
+                                tasks))))
+      (when (or force (not (equal keys bndos-task--tree-keys)))
+        (let* ((buffer (current-buffer))
+               (request (list keys))
+               (links (make-hash-table :test #'equal))
+               (pending
+                (cl-loop for task in tasks
+                         for repo = (plist-get task :repo)
+                         for id = (plist-get task :id)
+                         for old = (and bndos-task--tree-links (gethash id bndos-task--tree-links))
+                         for changed = (not (equal (assoc repo keys) (assoc repo bndos-task--tree-keys)))
+                         when old do (puthash id old links)
+                         when (or force changed (not old)) collect task)))
+          (setq bndos-task--tree-keys keys bndos-task--tree-request request
+                bndos-task--tree-links links)
+          ;; Limit parallel detail requests, and drop superseded work when rows change.
+          (cl-labels ((next ()
+                        (when-let* ((task (pop pending)))
+                          (bndos-task-api-request
+                           "GET" (bndos-task-dashboard-data-detail-path task) nil
+                           :callback
+                           (lambda (value problem)
+                             (when (buffer-live-p buffer)
+                               (with-current-buffer buffer
+                                 (when (eq request bndos-task--tree-request)
+                                   (unless problem
+                                     (let* ((id (plist-get task :id))
+                                            (link (list :parent (plist-get value :parent)
+                                                        :parent_task_id (plist-get value :parent_task_id))))
+                                       (unless (equal link (gethash id links))
+                                         (puthash id link links)
+                                         (bndos-task--schedule-view))))
+                                   (next)))))))))
+            (dotimes (_ 4) (next))))))))
+
 (defun bndos-task--apply-view (snapshot)
   (unless (eq snapshot bndos-task--view-source)
     (let ((old bndos-task--view-snapshot)
@@ -1214,6 +1277,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
             bndos-task--view-sessions (when (hash-table-p snapshot)
                                         (bndos-task-dashboard-data-sessions snapshot)))
       (when (hash-table-p snapshot)
+        (bndos-task--refresh-tree-links)
         (dolist (group old)
           (let* ((project (plist-get group :project))
                  (repo (file-name-as-directory (plist-get project :repo)))
@@ -1253,6 +1317,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 
 (defun bndos-task-dashboard-refresh (&optional sessions)
   "Fetch the current dashboard's snapshot. With SESSIONS, refresh those too."
+  (bndos-task--refresh-tree-links t)
   (let ((buffer (current-buffer))
         (revision (cl-incf bndos-task--revision)))
     (bndos-task-api-request
