@@ -186,11 +186,6 @@
                   (with-current-buffer dash-a
                     (should-not (oref (bndos-task--section-for key-a) hidden)))
                   (should (oref (bndos-task--section-for key-b) hidden))
-                  (let ((revision-a (buffer-local-value 'bndos-task--revision dash-a))
-                        (revision-b bndos-task--revision))
-                    (bndos/task-dashboard-refresh)
-                    (should (bndos-proc-wait (lambda () (> bndos-task--revision (1+ revision-b))) 10))
-                    (should (= revision-a (buffer-local-value 'bndos-task--revision dash-a))))
                   (setq all (bndos/task-dashboard-all))
                   (should (bndos-proc-wait (lambda () (and (heading all key-a)
                                                           (heading all key-b))) 10))
@@ -208,7 +203,14 @@
                     (kill-buffer dash-a)
                     (should-not (process-live-p stream))
                     (should (process-live-p
-                             (buffer-local-value 'bndos-task-watch--project-stream dash-b))))))
+                             (buffer-local-value 'bndos-task-watch--project-stream dash-b))))
+                  ;; With event streams stopped, only the manual refresh can pick up this worktree.
+                  (bndos-task-watch-mode -1)
+                  (let* ((new (bndos-test-worktree repo-b "delta" "main"))
+                         (key (plist-get (bndos-task-api-project "status" repo-b :target new) :id)))
+                    (bndos/task-dashboard-refresh)
+                    (should (bndos-proc-wait (lambda () (heading dash-b key)) 30))
+                    (should-not (heading all key)))))
             (bndos-task-watch-mode -1)
             (mapc (lambda (buffer) (when (buffer-live-p buffer) (kill-buffer buffer)))
                   (list all dash-b dash-a))))))))
