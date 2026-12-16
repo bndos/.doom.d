@@ -259,13 +259,14 @@
   "Read distinct CHOICES in order. Require MINIMUM choices, or ALL."
   (let (selected done)
     (while (and choices (not done))
-      (let ((choice (completing-read
-                     prompt (append choices (when (and (not all) (>= (length selected) minimum))
-                                              '(("Done")))) nil t)))
-        (if (equal choice "Done")
-            (setq done t)
-          (push (cdr (assoc choice choices)) selected)
-          (setq choices (assoc-delete-all choice choices)))))
+      (let* ((done-option (when (and (not all) (>= (length selected) minimum)) "Done"))
+             (choice (completing-read prompt (append choices (when done-option '(("Done"))))
+                                      nil t nil nil done-option)))
+        (cond ((and done-option (equal choice done-option)) (setq done t))
+              ((assoc choice choices)
+               (push (cdr (assoc choice choices)) selected)
+               (setq choices (assoc-delete-all choice choices)))
+              (t (user-error "Choose an option")))))
     (vconcat (nreverse selected))))
 
 (defun bndos-task-canvas--read-answer (content)
@@ -278,7 +279,8 @@
       ("choice"
        (if (eq (gethash "multiple" content) t)
            (bndos-task-canvas--pick-many prompt choices 1)
-         (cdr (assoc (completing-read prompt choices nil t) choices))))
+         (or (cdr (assoc (completing-read prompt choices nil t) choices))
+             (user-error "Choose an option"))))
       ("rank" (bndos-task-canvas--pick-many prompt choices 0 t))
       ("select_rows"
        (bndos-task-canvas--pick-many
@@ -310,21 +312,26 @@
       (when (buffer-live-p buffer)
         (with-current-buffer buffer
           (let ((current (cdr (bndos-task-canvas--find-question id))))
-            (unless (and current (not (gethash "answer" current)))
+            (unless (and current (not (gethash "answer" current))
+                         (not (gethash id bndos-task-canvas--submitting)))
               (user-error "Scindo question was answered while you were editing")))
-          (bndos-task-api-request
-           "PUT" (bndos-task-canvas--path (concat "/permissions/" (bndos-task-api-segment id)))
-           (list :answer answer)
-           :callback
-           (lambda (_value problem)
-             (when (buffer-live-p buffer)
-               (with-current-buffer buffer
-                 (remhash id bndos-task-canvas--submitting)
-                 (when problem
-                   (message "%s" problem)
-                   (when (string-prefix-p "Scindo HTTP 409:" problem)
-                     (bndos-task-canvas-refresh)))))))
-          (puthash id t bndos-task-canvas--submitting))))))
+          (puthash id t bndos-task-canvas--submitting)
+          (condition-case err
+              (bndos-task-api-request
+               "PUT" (bndos-task-canvas--path (concat "/permissions/" (bndos-task-api-segment id)))
+               (list :answer answer)
+               :callback
+               (lambda (_value problem)
+                 (when (buffer-live-p buffer)
+                   (with-current-buffer buffer
+                     (remhash id bndos-task-canvas--submitting)
+                     (when problem
+                       (message "%s" problem)
+                       (when (string-prefix-p "Scindo HTTP 409:" problem)
+                         (bndos-task-canvas-refresh)))))))
+            (error
+             (remhash id bndos-task-canvas--submitting)
+             (signal (car err) (cdr err)))))))))
 
 (defun bndos-task-canvas-buffer (id)
   "Return the live Agent UI buffer for Scindo session ID, starting it if needed."

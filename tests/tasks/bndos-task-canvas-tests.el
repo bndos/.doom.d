@@ -121,6 +121,7 @@
                   (json-serialize (bndos-task-canvas--read-answer (json-parse-string json))))))
     (let ((options "\"options\":[{\"id\":\"a\",\"label\":\"A\"},{\"id\":\"b\",\"label\":\"B\"}]"))
       (should (equal "\"a\"" (answer (concat "{\"kind\":\"choice\"," options "}") "A [a]")))
+      (should-error (answer (concat "{\"kind\":\"choice\"," options "}") "") :type 'user-error)
       (should (equal "[\"b\"]" (answer (concat "{\"kind\":\"choice\",\"multiple\":true," options "}") "B [b]" "Done")))
       (should (equal "[\"b\",\"a\"]" (answer (concat "{\"kind\":\"rank\"," options "}") "B [b]" "A [a]"))))
     (should (equal "[]" (answer "{\"kind\":\"select_rows\",\"rows\":[{\"id\":\"a\",\"cells\":[\"A\"]}]}" "Done")))
