@@ -39,9 +39,11 @@ in the primary checkout's project workspace. Outside a recognized project,
 In the all-projects dashboard, press =RET= on a project heading to open
 its own buffer or =P= to filter the grouped view to that project. In a
 project buffer, =P= opens the grouped dashboard. Each buffer remembers its
-cursor, folds, and view settings independently. Press =F= to show or hide
-gone tasks, =S= to reverse the branch order within stacks, and =g r= to
-refresh the current view. Scindo also streams live updates to each view.
+cursor, folds, and view settings independently. Press =TAB= to expand task
+details or a project's /N earlier/ history. Projects with zero active rows
+start folded with counts. Press =F= to hide or show the history sections,
+=S= to reverse the branch order within stacks, and =g r= to refresh the
+current view. Scindo also streams live updates to each view.
 
 Pending questions and permissions appear at the top under /Needs your attention/.
 Click an answer or use =C-c C-f= and =C-c C-k= to move between controls, then
@@ -51,7 +53,7 @@ when their working directory matches a registered checkout.
 On a task row, =RET= opens the review and =o= switches to its worktree.
 =v= opens agent-shell, =c= opens the session canvas, and =!= answers the
 selected session's harness permission in either dashboard.
-In the gone section, =w= restores an eligible checkout and =x= archives
+In the earlier section, =w= restores an eligible checkout and =x= archives
 the task. =X= previews teardown from a live task row. Scindo requires
 merged PR evidence before removing a clean checkout and retains the branch.
 

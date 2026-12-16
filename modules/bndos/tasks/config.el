@@ -5,6 +5,9 @@
 
 (add-load-path! "lisp")
 
+;; Prefer edited task libraries over any older in-place byte compilation.
+(setq load-prefer-newer t)
+
 ;; A task's review file opened any way gets its scopes and agent commands.
 (after! diff-review (require 'bndos-task-review))
 
