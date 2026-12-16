@@ -13,7 +13,8 @@
 
 (define-derived-mode bndos-task-preview-mode special-mode "Task Preview"
   "Read a daemon preview and confirm its operation."
-  (setq-local truncate-lines nil))
+  (setq-local truncate-lines nil
+              word-wrap t))
 
 (defun bndos-task-preview-heading (text)
   (insert (propertize text 'face 'bndos-task-view-heading) "\n"))
@@ -34,7 +35,7 @@
     (when apply
       (insert "\n")
       (bndos-task-preview-button "Apply (a)" #'bndos-task-preview-apply)
-      (insert "    q closes the preview\n"))
+      (insert "\n"))
     (goto-char (point-min))))
 
 (defun bndos-task-preview-open (name title render &optional apply)
