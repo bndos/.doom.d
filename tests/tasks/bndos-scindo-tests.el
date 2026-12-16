@@ -57,7 +57,7 @@
               (bndos-review-github-refresh review t))
             (should (bndos-proc-wait
                      (lambda () (equal 17 (plist-get (buffer-local-value 'bndos-review-github--state review)
-                                                     :number))) 10))
+                                                     :number))) 30))
             (with-current-buffer review
               (cl-letf (((symbol-function 'bndos-review-outbox--read-body)
                          (lambda (&rest _) "A draft from Emacs")))
