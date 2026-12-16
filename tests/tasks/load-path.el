@@ -10,3 +10,4 @@
                  "modules/bndos/tasks/lisp"))
     (add-to-list 'load-path (expand-file-name dir doomdir))))
 (setq byte-compile-warnings '(not obsolete docstrings))
+(setq native-comp-enable-subr-trampolines nil)

@@ -1,4 +1,4 @@
-;;; bndos-skill-tests.el --- The leader skill against bin/bndos-task -*- lexical-binding: t; -*-
+;;; bndos-skill-tests.el --- The leader skill against scindo-sessions task -*- lexical-binding: t; -*-
 
 ;; The skill drives the CLI by its commands and options; a renamed or dropped
 ;; one leaves a leader with instructions that fail.  Its behaviour as a leader
@@ -11,12 +11,12 @@
   (expand-file-name "../../modules/bndos/tasks/skills/task-leader/SKILL.md" bndos-test-dir))
 
 (defun bndos-test-skill-uses ()
-  "Each `$bt COMMAND WORD... --option...' in the skill, as
+  "Each `bt COMMAND WORD... --option...' in the skill, as
 (COMMAND FIRST-WORD . OPTIONS)."
   (with-temp-buffer
     (insert-file-contents bndos-test-skill-file)
     (let (uses)
-      (while (re-search-forward "\\$bt \\([a-z][a-z-]*\\)\\([^`\n]*\\)" nil t)
+      (while (re-search-forward "\\_<bt \\([a-z][a-z-]*\\)\\([^`\n]*\\)" nil t)
         (let ((command (match-string 1)) (rest (match-string 2)) (start 0) options)
           (while (string-match "\\(?:^\\| \\)\\(--[a-z][a-z-]*\\)" rest start)
             (push (match-string 1 rest) options)
@@ -29,21 +29,18 @@
 
 (defun bndos-test-cli-help (&rest args)
   (with-temp-buffer
-    (apply #'call-process bndos-task-cli nil t nil (append args '("--help")))
+    (apply #'call-process (getenv "SCINDO_SESSIONS_BIN") nil t nil "task" (append args '("--help")))
     (buffer-string)))
 
 (defun bndos-test-cli-choices (help)
-  "The subcommands HELP lists, or nil."
-  (and (string-match "{\\([^}]+\\)}" help)
-       (split-string (match-string 1 help) ",")))
+  "The subcommands in the installed CLI's HELP output."
+  (when (string-match "Commands:\n\\(\\(?:  .+\n\\)+\\)" help)
+    (mapcar (lambda (line) (car (split-string line " " t)))
+            (split-string (match-string 1 help) "\n" t))))
 
 (ert-deftest bndos-skill-uses-only-commands-and-options-the-cli-has ()
   (let ((uses (bndos-test-skill-uses))
-        (commands (with-temp-buffer
-                    (call-process bndos-task-cli nil t nil "--help")
-                    (goto-char (point-min))
-                    (re-search-forward "{\\([^}]+\\)}")
-                    (split-string (match-string 1) ","))))
+        (commands (bndos-test-cli-choices (bndos-test-cli-help))))
     (should (> (length uses) 10))
     (dolist (use uses)
       (should (member (car use) commands))

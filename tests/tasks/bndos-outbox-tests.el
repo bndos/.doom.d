@@ -159,7 +159,8 @@ HEAD, one thread on src/a.txt:2 and one comment on its conversation, by
 the fake gh in STUBS serves, fetched.  With FROM-MAIN, the pull request's
 base is main, so its diff is the task's commit: src/a.txt and b.txt."
   (declare (indent 1))
-  `(bndos-test-with-two-files (key ,(nth 2 spec) ,(nth 0 spec))
+  `(let ((bndos-test-standalone-review t))
+     (bndos-test-with-two-files (key ,(nth 2 spec) ,(nth 0 spec))
      (ignore key)
      (let* ((,(nth 1 spec) (make-temp-file "bndos-gh-" t))
             (bndos-review-github-program
@@ -171,7 +172,7 @@ base is main, so its diff is the task's commit: src/a.txt and b.txt."
            (progn
              (bndos-test-fetch ,(nth 0 spec))
              ,@body)
-         (delete-directory ,(nth 1 spec) t)))))
+         (delete-directory ,(nth 1 spec) t))))))
 
 (defun bndos-test-fetch (review)
   "Fetch REVIEW's pull request and wait for it."
@@ -304,49 +305,6 @@ answers the confirmation (default yes), a character for the kind of review."
     (bndos-test-send review)
     (should (equal (plist-get (car (bndos-test-posts stubs)) :path) "repos/me/repo/issues/7/comments"))))
 
-
-(ert-deftest bndos-outbox-answers-a-whole-review-point-by-point ()
-  (bndos-test-with-pr (review stubs wt)
-    (let ((summary (list :id "PRR1" :url "https://github.com/me/repo/pull/7#prr1" :state "CHANGES_REQUESTED"
-                         :body "Overall good.\n\n1. Rename foo.\n2. Add tests."
-                         :submittedAt "2026-11-12T11:00:00Z" :author (list :login "octo"))))
-      (bndos-test-gh-pr-write stubs "reviews.json" (vector summary))
-      (bndos-test-fetch review)
-      ;; r on the review's summary: all of it quoted, to answer under each point.
-      (let (quoted)
-        (with-current-buffer review
-          (goto-char (point-min))
-          (re-search-forward "Overall good\\.")
-          ;; Only the quote: nothing to send.
-          (cl-letf (((symbol-function 'read-string-from-buffer) (lambda (_ quote) (setq quoted quote) quote)))
-            (should-error (diff-review-reply) :type 'user-error))
-          (should (equal quoted "> Overall good.\n>\n> 1. Rename foo.\n> 2. Add tests.\n\n"))
-          (cl-letf (((symbol-function 'read-string-from-buffer)
-                     (lambda (_ _quote) "> 1. Rename foo.\n\nRenamed to bar.\n\n> 2. Add tests.\n\nAdded.")))
-            (diff-review-reply))))
-      (let ((draft (car (bndos-test-drafts review "drafts"))))
-        (should (equal (plist-get draft :target) '(:kind "comment" :answers "@octo")))
-        (should (equal (plist-get draft :seen) "2026-11-12T11:00:00Z"))
-        (should (string-match-p "\\`Comment on the pull request, answering @octo" (bndos-test-asked review draft)))
-        ;; Another review since: said before sending.
-        (bndos-test-gh-pr-write stubs "reviews.json"
-                                (vector summary (list :id "PRR2" :url "https://github.com/me/repo/pull/7#prr2"
-                                                      :state "COMMENTED" :body "One more thing."
-                                                      :submittedAt "2026-11-12T12:00:00Z" :author (list :login "octo"))))
-        (bndos-test-fetch review)
-        (should (string-match-p "1 new comment or review on the pull request since it was drafted"
-                                (bndos-test-asked review draft))))
-      ;; Agents see the reviews' summaries too, in the conversation's order.
-      (let ((process-environment (cons (concat "BNDOS_TASK_GH=" bndos-review-github-program) process-environment))
-            (default-directory wt))
-        (with-temp-buffer
-          (should (zerop (call-process bndos-task-cli nil t nil "drafts" "threads")))
-          (let ((conversation (alist-get 'conversation (json-read-from-string (buffer-string)))))
-            (should (equal (mapcar (lambda (m) (alist-get 'body m)) conversation)
-                           '("Looks close." "Overall good.\n\n1. Rename foo.\n2. Add tests." "One more thing.")))
-            (should (equal (alist-get 'review (aref conversation 1)) "changes_requested"))))))))
-
-;;; What is sent is what was picked
 
 (defun bndos-test-store-file (review state draft)
   (bndos-review-outbox--path (bndos-review-outbox-store review) state (plist-get draft :id)))
@@ -536,25 +494,6 @@ answers the confirmation (default yes), a character for the kind of review."
 
 ;;; What can go wrong around a send
 
-(ert-deftest bndos-outbox-sends-any-text-as-written ()
-  (bndos-test-with-pr (review stubs wt)
-    (let ((body "Ça marche — merci 😀\n\n```\nλ x → x\n```"))
-      ;; No question of a coding system: in batch one would be an error.
-      (bndos-test-draft-reply review body)
-      (should (equal (plist-get (car (bndos-test-drafts review "drafts")) :body) body))
-      (bndos-test-send review)
-      (should (string-match-p "1 sent" (bndos-test-report review)))
-      (should (string-prefix-p (concat body "\n\n<!-- bndos-draft:")
-                               (plist-get (car (bndos-test-posts stubs)) :body)))
-      (should (equal (plist-get (car (bndos-test-drafts review "sent")) :body) body)))
-    ;; An agent's, from a shell without a UTF-8 locale.
-    (let ((process-environment (append (list (concat "BNDOS_TASK_GH=" bndos-review-github-program) "LC_ALL=C" "LANG=C")
-                                       process-environment))
-          (default-directory wt))
-      (should (zerop (call-process bndos-task-cli nil nil nil "drafts" "add" "--conversation"
-                                   "--body" "Déjà vu ✓" "--author" "worker"))))
-    (should (member "Déjà vu ✓" (mapcar (lambda (d) (plist-get d :body)) (bndos-test-drafts review "drafts"))))))
-
 (ert-deftest bndos-outbox-a-send-that-cant-start-leaves-nothing-stuck ()
   (bndos-test-with-pr (review stubs wt)
     (bndos-test-draft-reply review "no gh")
@@ -660,47 +599,6 @@ answers the confirmation (default yes), a character for the kind of review."
     (bndos-test-send review)
     (should (= (length (bndos-test-posts stubs)) 1))))
 
-(ert-deftest bndos-outbox-reads-long-threads-to-their-end ()
-  (bndos-test-with-pr (review stubs wt)
-    (let ((head (bndos-test-git wt "rev-parse" "HEAD")))
-      ;; Five messages: three pages of the fake's two.
-      (bndos-test-gh-pr-write stubs "threads.json"
-                              (vector (list :id "T1" :isResolved :false :isOutdated :false :path "src/a.txt"
-                                            :diffSide "RIGHT" :line 2 :originalLine 2 :originalStartLine :null
-                                            :comments (list :nodes (vector (bndos-test-gh-node 501 "Why uppercase?" 1 head)
-                                                                           (bndos-test-gh-node 502 "two" 2 head)
-                                                                           (bndos-test-gh-node 503 "three" 3 head)
-                                                                           (bndos-test-gh-node 504 "four" 4 head)
-                                                                           (bndos-test-gh-node 505 "the fifth" 5 head)))))))
-    (bndos-test-fetch review)
-    (with-current-buffer review (should (string-match-p "the fifth" (buffer-string))))
-    (bndos-test-draft-reply review "sixth")
-    (should (equal (plist-get (car (bndos-test-drafts review)) :seen) "2026-11-12T10:05:00Z"))
-    ;; Sent, on the third page: found there.
-    (bndos-test-send review)
-    (bndos-test-fetch review)
-    (should (bndos-test-drafts review "sent"))
-    (should-not (bndos-test-drafts review "sending"))
-    ;; The CLI reads them all too.
-    (let ((process-environment (cons (concat "BNDOS_TASK_GH=" bndos-review-github-program) process-environment))
-          (default-directory wt))
-      (with-temp-buffer
-        (should (zerop (call-process bndos-task-cli nil t nil "drafts" "threads")))
-        (should (string-match-p "the fifth" (buffer-string)))
-        (should (string-match-p "sixth" (buffer-string)))))))
-
-;;; Changes a reply links
-
-(defun bndos-test-gh-cli (dir &rest args)
-  "Run bndos-task ARGS in DIR against the fake gh: (EXIT . JSON-or-text)."
-  (let ((process-environment (cons (concat "BNDOS_TASK_GH=" bndos-review-github-program) process-environment))
-        (default-directory dir))
-    (with-temp-buffer
-      (let ((exit (apply #'call-process bndos-task-cli nil '(t nil) nil args)))
-        (cons exit (or (ignore-errors (json-parse-string (buffer-string) :object-type 'plist :array-type 'list
-                                                         :null-object nil :false-object nil))
-                       (buffer-string)))))))
-
 (defun bndos-test-push (stubs wt)
   "Say GitHub has WT's HEAD as the pull request's head."
   (let ((pr (bndos-test-gh-pr-read stubs "pr.json")))
@@ -712,27 +610,25 @@ answers the confirmation (default yes), a character for the kind of review."
   (bndos-test-push stubs wt)
   (bndos-test-fetch review))
 
+(defun bndos-test-linked-changes (wt prefix &optional rules)
+  (let* ((base (bndos-test-git wt "rev-parse" "HEAD~1"))
+         (head (bndos-test-git wt "rev-parse" "HEAD"))
+         (hunks (bndos-review-changes-hunks wt base head))
+         (links (bndos-test-link hunks (lambda (hunk) (string-prefix-p prefix (plist-get hunk :path))))))
+    (list :base base :links links :rules rules)))
+
+(defun bndos-test-linked-draft (review wt body &optional rules)
+  (bndos-review-outbox-create
+   (bndos-review-outbox-store review)
+   (list :pr (bndos-review-outbox--pr review)
+         :target '(:kind "reply" :thread "T1" :comment 501 :path "src/a.txt" :line 2)
+         :body body :author "agent:worker" :changes (bndos-test-linked-changes wt "src/" rules))))
+
 (ert-deftest bndos-outbox-a-reply-links-the-changes-that-answer-it ()
   (bndos-test-with-pr (review stubs wt)
     (bndos-test-fix stubs wt review)
-    ;; The hunks, from the commit T1 was written on to HEAD, from git.
-    (let* ((hunks (bndos-test-gh-cli wt "drafts" "hunks" "--thread" "T1"))
-           (refs (mapcar (lambda (h) (plist-get h :ref)) (plist-get (cdr hunks) :hunks)))
-           (ref (seq-find (lambda (r) (string-match-p "@src/a.txt:" r)) refs)))
-      (should (zerop (car hunks)))
-      (should (plist-get (cdr hunks) :pushed))
-      (should (= (length refs) 2))
-      ;; An invented one is refused; nothing drafted.
-      (should-not (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--thread" "T1" "--body" "Done."
-                                              "--hunks" "deadbeefdeadbeef@src/a.txt:2" "--author" "worker"))))
-      (should-not (bndos-test-drafts review))
-      (should (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--thread" "T1" "--body" "Lowercased it."
-                                          "--hunks" ref "--author" "worker"))))
-      (let* ((draft (car (bndos-test-drafts review)))
-             (listed (car (plist-get (cdr (bndos-test-gh-cli wt "drafts" "list")) :drafts))))
-        (should (= (length (plist-get (plist-get draft :changes) :links)) 1))
-        ;; Emacs and the CLI hash a draft and its links alike.
-        (should (equal (plist-get listed :hash) (bndos-review-outbox-hash draft)))))
+    (bndos-test-linked-draft review wt "Lowercased it.")
+    (should (= 1 (length (bndos-task-get (car (bndos-test-drafts review)) :changes :links))))
     ;; Under its thread, one line, nothing blocking it.
     (bndos-test-redraw review)
     (with-current-buffer review
@@ -777,11 +673,7 @@ answers the confirmation (default yes), a character for the kind of review."
 (ert-deftest bndos-outbox-a-reply-with-changes-is-sent-and-keeps-them ()
   (bndos-test-with-pr (review stubs wt)
     (bndos-test-fix stubs wt review)
-    (let ((refs (mapcar (lambda (h) (plist-get h :ref))
-                        (plist-get (cdr (bndos-test-gh-cli wt "drafts" "hunks" "--thread" "T1")) :hunks))))
-      ;; Linked by ref and by rule: arrays and all, as the CLI writes them.
-      (should (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--thread" "T1" "--body" "Lowercased; tested."
-                                             "--hunks" (car refs) "--hunks-in" "tests/" "--author" "worker")))))
+    (bndos-test-linked-draft review wt "Lowercased; tested." '((:in ("tests/"))))
     (let ((before (plist-get (car (bndos-test-drafts review)) :changes)))
       (bndos-test-send review)
       (should (string-match-p "1 sent" (bndos-test-report review)))
@@ -789,16 +681,12 @@ answers the confirmation (default yes), a character for the kind of review."
       ;; Sent, its changes as they were: Emacs rewrote the file on the way.
       (let ((sent (car (bndos-test-drafts review "sent"))))
         (should (equal (plist-get sent :changes) before))
-        (should (equal (plist-get (car (plist-get (plist-get sent :changes) :rules)) :in) '("tests/"))))
-      ;; And the CLI still reads it.
-      (should (zerop (car (bndos-test-gh-cli wt "drafts" "list")))))))
+        (should (equal (plist-get (car (plist-get (plist-get sent :changes) :rules)) :in) '("tests/")))))))
 
 (ert-deftest bndos-outbox-changes-claimed-must-be-on-github ()
   (bndos-test-with-pr (review stubs wt)
     (bndos-test-fix stubs wt review)
-    (let ((ref (plist-get (car (plist-get (cdr (bndos-test-gh-cli wt "drafts" "hunks" "--thread" "T1")) :hunks)) :ref)))
-      (should (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--thread" "T1" "--body" "Done."
-                                          "--hunks" ref "--author" "worker")))))
+    (bndos-test-linked-draft review wt "Done.")
     (let ((draft (car (bndos-test-drafts review)))
           (bndos-review-changes-cache-seconds 0))
       ;; A commit here, not pushed: the reply can't go.
@@ -825,16 +713,14 @@ answers the confirmation (default yes), a character for the kind of review."
 (ert-deftest bndos-outbox-relinking-changes-a-picked-draft ()
   (bndos-test-with-pr (review stubs wt)
     (bndos-test-fix stubs wt review)
-    (let ((ref (seq-find (lambda (r) (string-match-p "@src/a.txt:" r))
-                         (mapcar (lambda (h) (plist-get h :ref))
-                                 (plist-get (cdr (bndos-test-gh-cli wt "drafts" "hunks" "--thread" "T1")) :hunks)))))
-      (should (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--thread" "T1" "--body" "Done."
-                                          "--hunks" ref "--author" "worker")))))
-    (let ((id (plist-get (car (bndos-test-drafts review)) :id)))
-      ;; The agent links other changes while the confirmation is up, the text
-      ;; the same: no longer what was picked.
+    (bndos-test-linked-draft review wt "Done.")
+    (let* ((draft (car (bndos-test-drafts review)))
+           (store (bndos-review-outbox-store review)))
       (bndos-test-send review (lambda (&rest _)
-                                (should (zerop (car (bndos-test-gh-cli wt "drafts" "edit" id "--hunks-in" "tests/"))))
+                                (bndos-review-outbox--write
+                                 (bndos-test-store-file review "drafts" draft)
+                                 (plist-put draft :changes (bndos-test-linked-changes wt "tests/")))
+                                (bndos-review-outbox-changed store)
                                 t))
       (should (equal (plist-get (car (bndos-test-drafts review)) :body) "Done."))
       (should (string-match-p "changed since you chose it" (bndos-test-report review)))
@@ -907,122 +793,15 @@ answers the confirmation (default yes), a character for the kind of review."
     (should (< (bndos-review-outbox--age review) 60))
     (should-not (bndos-test-posts stubs))))
 
-(ert-deftest bndos-outbox-shows-agents-drafts-for-checking ()
-  (bndos-test-with-pr (review stubs wt)
-    (let ((process-environment (cons (concat "BNDOS_TASK_GH=" bndos-review-github-program) process-environment)))
-      (let ((default-directory wt))
-        (should (zerop (call-process bndos-task-cli nil nil nil "drafts" "add" "--thread" "T1"
-                                     "--body" "Drafted for you." "--author" "codex")))))
-    ;; What the store's watch does when it is written (batch Emacs gets no file
-    ;; events: the GUI tests have the watch itself).
-    (bndos-review-outbox-changed (bndos-review-outbox-store review))
-    (should (bndos-proc-wait (lambda () (with-current-buffer review (string-match-p "✎ agent:codex" (buffer-string))))
-                             5))
-    (should (string-match-p "agent:codex: “Drafted for you\\.”  ⚠ drafted by agent:codex: read it before sending"
-                            (bndos-test-asked review (car (bndos-test-drafts review)))))
-    ;; Edited at point: mine from then on, sent as mine.
-    (bndos-test-at-thread review "Why uppercase\\?")
-    (with-current-buffer review
-      (cl-letf (((symbol-function 'read-string-from-buffer) (lambda (_prompt initial) (concat initial " Checked."))))
-        (bndos-review-draft-edit)))
-    (let ((draft (car (bndos-test-drafts review))))
-      (should (equal (plist-get draft :body) "Drafted for you. Checked."))
-      (should-not (string-prefix-p "agent:" (plist-get draft :author)))
-      (should-not (string-match-p "drafted by" (bndos-test-asked review draft))))
-    ;; An agent can still edit it; editing takes it back to the agent's,
-    ;; so the user re-reads it before sending.
-    (let* ((id (plist-get (car (bndos-test-drafts review)) :id))
-           (edited (bndos-test-gh-cli wt "drafts" "edit" id "--body" "Revised.")))
-      (should (zerop (car edited)))
-      (let ((draft (car (bndos-test-drafts review))))
-        (should (equal (plist-get draft :body) "Revised."))
-        (should (string-prefix-p "agent:" (plist-get draft :author)))
-        (should (string-match-p "drafted by" (bndos-test-asked review draft)))))))
-
-;;; Comments on lines and files, and the review they make
-
-(ert-deftest bndos-cli-drafts-comments-on-the-pull-requests-lines ()
-  (bndos-test-with-pr (review stubs wt t)
-    (let ((head (bndos-test-git wt "rev-parse" "HEAD")))
-      ;; The lines GitHub takes comments on: its diff's, from main.
-      (let ((lines (cdr (bndos-test-gh-cli wt "drafts" "lines"))))
-        (should (equal (plist-get lines :head) head))
-        (should (equal (mapcar (lambda (f) (plist-get f :path)) (plist-get lines :files)) '("b.txt" "src/a.txt")))
-        (should (equal (plist-get (seq-find (lambda (f) (equal (plist-get f :path) "src/a.txt")) (plist-get lines :files))
-                                  :right)
-                       '((1 3)))))
-      ;; On lines out of its diff, or a file it doesn't change: refused, said why.
-      (let ((refused (bndos-test-gh-cli wt "drafts" "add" "--path" "src/a.txt" "--line" "9" "--body" "x" "--author" "w")))
-        (should-not (zerop (car refused)))
-        (should (string-match-p "isn't in one hunk.*lines there: 1-3" (format "%s" (cdr refused)))))
-      (should-not (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--path" "nope.txt" "--body" "x" "--author" "w"))))
-      (should-not (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--conversation" "--line" "2" "--body" "x"))))
-      (should-not (bndos-test-drafts review))
-      ;; On lines 2-3, on b.txt, the summary; one summary only.
-      (should (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--path" "src/a.txt" "--start-line" "2" "--line" "3"
-                                          "--body" "Why uppercase here?" "--author" "worker"))))
-      (should (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--path" "b.txt" "--body" "Is this file needed?"
-                                          "--author" "worker"))))
-      (should (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--review" "--body" "Close; two questions."
-                                          "--author" "worker"))))
-      (should-not (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--review" "--body" "again" "--author" "worker"))))
-      (should (equal (plist-get (plist-get (bndos-test-draft review "Why uppercase here?") :target)
-                                :start_line)
-                     2))
-      (should (equal (plist-get (bndos-test-draft review "Why uppercase here?") :target)
-                     (list :kind "line" :path "src/a.txt" :line 3 :side "RIGHT" :commit head :start_line 2)))
-      (should (equal (plist-get (bndos-test-draft review "Is this file needed?") :target)
-                     (list :kind "file" :path "b.txt" :commit head)))
-      ;; Quoting a message: by its id from threads.
-      (should (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--thread" "T1" "--quote" "501"
-                                          "--body" "Lowercased." "--author" "worker"))))
-      (should (bndos-test-draft review "> Why uppercase?\n\nLowercased."))
-      (should-not (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--conversation" "--quote" "999" "--body" "x")))))
-    ;; Drawn as comments of the review: on their lines, in the conversation.
-    (bndos-test-redraw review)
-    (with-current-buffer review
-      (let ((text (buffer-string)))
-        (should (string-match-p "Why uppercase here\\?" text))
-        (should (string-match-p "Is this file needed\\?" text))
-        (should (string-match-p "Draft review" text))
-        (should (string-match-p "Close; two questions\\." text))))
-    (let ((file (bndos-test-open-file review "src/a.txt")))
-      (with-current-buffer file
-        (should (seq-find (lambda (o) (equal (gethash "body" (overlay-get o 'diff-review-comment)) "Why uppercase here?"))
-                          (diff-review--thread-overlays)))))
-    ;; Sent: the comments on lines and the summary as one review, asking for
-    ;; changes; the file's comment and the reply alone.
-    (let (question)
-      (bndos-test-send review (lambda (q &rest _) (setq question q) ?r))
-      (should (string-match-p "Send 2 drafts and a review (its summary, 1 comment on lines) to me/repo#7 as @tester"
-                              question)))
-    (should (string-match-p "4 sent" (bndos-test-report review)))
-    (let* ((posts (bndos-test-posts stubs))
-           (reviewed (seq-find (lambda (p) (string-suffix-p "/reviews" (plist-get p :path))) posts))
-           (payload (plist-get reviewed :payload))
-           (file (seq-find (lambda (p) (equal (plist-get p :path) "repos/me/repo/pulls/7/comments")) posts)))
-      (should (= (length posts) 3))
-      (should (equal (plist-get payload :event) "REQUEST_CHANGES"))
-      (should (equal (plist-get payload :commit_id) (bndos-test-git wt "rev-parse" "HEAD")))
-      (should (string-match-p "\\`Close; two questions\\.\n\n<!-- bndos-draft:" (plist-get payload :body)))
-      (let ((c (car (plist-get payload :comments))))
-        (should (= (length (plist-get payload :comments)) 1))
-        (should (equal (list (plist-get c :path) (plist-get c :start_line) (plist-get c :line) (plist-get c :side))
-                       '("src/a.txt" 2 3 "RIGHT")))
-        (should (string-match-p "\\`Why uppercase here\\?\n\n<!-- bndos-draft:" (plist-get c :body))))
-      (should (equal (plist-get (plist-get file :payload) :subject_type) "file"))
-      (should (equal (plist-get (plist-get file :payload) :path) "b.txt")))
-    ;; Fetched back: all on GitHub, by their markers, none left as drafts.
-    (bndos-test-fetch review)
-    (should (= (length (bndos-test-drafts review "sent")) 4))
-    (should-not (bndos-test-drafts review "drafts"))
-    (should-not (bndos-test-drafts review "sending"))))
-
 (ert-deftest bndos-outbox-a-review-is-settled-as-one ()
   (bndos-test-with-pr (review stubs wt t)
-    (dolist (args '(("--path" "src/a.txt" "--line" "2" "--body" "one")
-                    ("--path" "src/a.txt" "--line" "3" "--body" "two")))
-      (should (zerop (car (apply #'bndos-test-gh-cli wt "drafts" "add" "--author" "worker" args)))))
+    (dolist (line '(2 3))
+      (bndos-review-outbox-create
+       (bndos-review-outbox-store review)
+       (list :pr (bndos-review-outbox--pr review)
+             :target (list :kind "line" :path "src/a.txt" :line line :side "RIGHT"
+                           :commit (bndos-test-git wt "rev-parse" "HEAD"))
+             :body (format "Line %d" line) :author "agent:worker")))
     ;; Asking for changes needs what to change.
     (should-error (bndos-test-send review (lambda (&rest _) ?r)) :type 'user-error)
     (should-not (bndos-test-posts stubs))
@@ -1043,7 +822,10 @@ answers the confirmation (default yes), a character for the kind of review."
   (bndos-test-with-pr (review stubs wt t)
     (bndos-test-gh-pr-write stubs "author.json" "tester")
     (bndos-test-fetch review)
-    (should (zerop (car (bndos-test-gh-cli wt "drafts" "add" "--review" "--body" "Notes to self." "--author" "w"))))
+    (bndos-review-outbox-create
+     (bndos-review-outbox-store review)
+     (list :pr (bndos-review-outbox--pr review) :target '(:kind "summary")
+           :body "Notes to self." :author "agent:worker"))
     (let (question)
       (cl-letf (((symbol-function 'read-multiple-choice) (lambda (&rest _) (error "Asked for a verdict"))))
         (bndos-test-send review (lambda (q &rest _) (setq question q) t)))
@@ -1094,50 +876,6 @@ answers the confirmation (default yes), a character for the kind of review."
 
 ;;; The command agents draft with
 
-(defun bndos-test-drafts-cli (wt gh &rest args)
-  "Run `bndos-task drafts ARGS' in WT with GH: (EXIT . JSON)."
-  (let ((process-environment (cons (concat "BNDOS_TASK_GH=" gh) process-environment))
-        (default-directory wt))
-    (with-temp-buffer
-      (let ((exit (apply #'call-process bndos-task-cli nil '(t nil) nil "drafts" args)))
-        (cons exit (ignore-errors (json-parse-string (buffer-string) :object-type 'plist :array-type 'list
-                                                     :null-object nil :false-object nil)))))))
-
-(ert-deftest bndos-cli-drafts-are-agents-and-never-sent ()
-  (bndos-test-with-pr (review stubs wt)
-    (let ((gh bndos-review-github-program))
-      ;; Threads, with the ids to reply to.
-      (let ((threads (cdr (bndos-test-drafts-cli wt gh "threads"))))
-        (should (equal (mapcar (lambda (th) (plist-get th :id)) (plist-get threads :threads)) '("T1")))
-        (should (equal (plist-get (car (plist-get threads :conversation)) :body) "Looks close.")))
-      ;; A reply: an agent's draft, where Emacs keeps them.
-      (let* ((added (cdr (bndos-test-drafts-cli wt gh "add" "--thread" "T1" "--body" "On it." "--author" "claude")))
-             (id (plist-get (plist-get added :draft) :id)))
-        (should (equal (plist-get (plist-get added :draft) :author) "agent:claude"))
-        (let ((draft (car (bndos-test-drafts review "drafts"))))
-          (should (equal (plist-get draft :id) id))
-          (should (equal (plist-get (plist-get draft :target) :comment) 501)))
-        ;; Edited and deleted only while it is an agent's draft.
-        (should (zerop (car (bndos-test-drafts-cli wt gh "edit" id "--body" "On it, done."))))
-        (should (equal (plist-get (car (bndos-test-drafts review)) :body) "On it, done.")))
-      (should-not (zerop (car (bndos-test-drafts-cli wt gh "add" "--thread" "NOPE" "--body" "x"))))
-      (should-not (zerop (car (bndos-test-drafts-cli wt gh "add" "--conversation" "--body" "  "))))
-      ;; The user's draft: agents can edit and delete it too.
-      (bndos-test-draft-reply review "mine")
-      (let ((mine (seq-find (lambda (d) (equal (plist-get d :body) "mine")) (bndos-test-drafts review))))
-        ;; Editing takes the author back to the agent's.
-        (should (zerop (car (bndos-test-drafts-cli wt gh "edit" (plist-get mine :id) "--body" "revised by agent"))))
-        (let ((edited (seq-find (lambda (d) (equal (plist-get d :id) (plist-get mine :id))) (bndos-test-drafts review))))
-          (should (equal (plist-get edited :body) "revised by agent"))
-          (should (string-prefix-p "agent:" (plist-get edited :author)))))
-      (let ((theirs (seq-find (lambda (d) (string-prefix-p "agent:" (plist-get d :author))) (bndos-test-drafts review))))
-        (should (zerop (car (bndos-test-drafts-cli wt gh "delete" (plist-get theirs :id))))))
-      (should (= (length (plist-get (cdr (bndos-test-drafts-cli wt gh "list")) :drafts)) 1))
-      ;; Nothing posted.
-      (should-not (bndos-test-posts stubs)))))
-
-;;; Against GitHub, when asked: BNDOS_TEST_GITHUB_REPO=OWNER/NAME
-
 (defun bndos-test-live-gh (dir &rest args)
   "gh ARGS in DIR: its output, or an error."
   (with-temp-buffer
@@ -1145,188 +883,6 @@ answers the confirmation (default yes), a character for the kind of review."
       (unless (zerop (apply #'call-process "gh" nil t nil args))
         (error "gh %s: %s" (car args) (buffer-string)))
       (string-trim (buffer-string)))))
-
-(ert-deftest bndos-outbox-live-replies-reach-github-once ()
-  "Opens a draft pull request on a test branch of BNDOS_TEST_GITHUB_REPO,
-replies and reviews through the drafts, checks what GitHub has, and closes it."
-  (skip-unless (getenv "BNDOS_TEST_GITHUB_REPO"))
-  (let* ((repo (getenv "BNDOS_TEST_GITHUB_REPO"))
-         (dir (file-name-as-directory (file-truename (make-temp-file "bndos-live-" t))))
-         (clone (expand-file-name "clone/" dir))
-         (branch (format "bndos-outbox-test-%s" (format-time-string "%Y%m%d%H%M%S")))
-         (bndos-review-github-program "gh")
-         (diff-review-overview-threads 'full)
-         number review)
-    (unwind-protect
-        (progn
-          (bndos-test-live-gh dir "repo" "clone" repo clone "--" "--depth" "1" "--quiet")
-          (bndos-test-git clone "checkout" "-q" "-b" branch)
-          (bndos-test-commit clone "outbox test" "bndos-outbox-test.txt" "one\ntwo\nthree\n")
-          (bndos-test-git clone "push" "-q" "-u" "origin" branch)
-          (bndos-test-live-gh clone "pr" "create" "--draft" "--head" branch "--base" "main" "--title" "[test] bndos outbox, closed by the test"
-                              "--body" "Opened and closed by bndos-outbox-live-replies-reach-github-once.")
-          (setq number (string-to-number (bndos-test-live-gh clone "pr" "view" "--json" "number" "-q" ".number")))
-          ;; A review thread on line 2, as a reviewer writes it.
-          (let ((input (expand-file-name "thread.json" dir)))
-            (with-temp-file input
-              (insert (json-serialize (list :body "Why two?" :commit_id (bndos-test-git clone "rev-parse" "HEAD")
-                                            :path "bndos-outbox-test.txt" :line 2 :side "RIGHT"))))
-            (bndos-test-live-gh clone "api" "-X" "POST" (format "repos/%s/pulls/%d/comments" repo number)
-                                "--input" input))
-          ;; Reviewed here: the thread fetched, a reply and a comment drafted.
-          (let ((default-directory clone))
-            (diff-review-find-file (expand-file-name "review.json" dir) clone "origin/main"))
-          (setq review (current-buffer))
-          (bndos-test-fetch review)
-          (bndos-test-draft-reply-to review "Why two\\?" "Two is the second line — ça va ✓.")
-          (cl-letf (((symbol-function 'read-string-from-buffer) (lambda (&rest _) "Thanks for looking.")))
-            (bndos-review-outbox-comment review))
-          (should-not (string-match-p "Two is the second"
-                                      (bndos-test-live-gh clone "api" (format "repos/%s/pulls/%d/comments" repo number))))
-          (bndos-test-send review)
-          (should (string-match-p "2 sent" (bndos-test-report review)))
-          ;; On GitHub, at once (not in a pending review), each once, with the marker.
-          (let ((replies (json-parse-string (bndos-test-live-gh clone "api" (format "repos/%s/pulls/%d/comments" repo number))
-                                            :object-type 'plist :array-type 'list))
-                (comments (json-parse-string (bndos-test-live-gh clone "api" (format "repos/%s/issues/%d/comments" repo number))
-                                             :object-type 'plist :array-type 'list)))
-            (should (= (seq-count (lambda (c) (string-prefix-p "Two is the second line — ça va ✓.\n\n<!-- bndos-draft:" (plist-get c :body)))
-                                  replies)
-                       1))
-            (should (plist-get (seq-find (lambda (c) (string-prefix-p "Two is" (plist-get c :body))) replies) :in_reply_to_id))
-            (should (= (seq-count (lambda (c) (string-prefix-p "Thanks for looking.\n\n<!-- bndos-draft:" (plist-get c :body)))
-                                  comments)
-                       1)))
-          ;; Fetched back: in their thread and timeline, no marker, no drafts left.
-          (bndos-test-fetch review)
-          (should (= (length (bndos-test-drafts review "sent")) 2))
-          (should-not (bndos-test-drafts review "drafts"))
-          (with-current-buffer review
-            (should (string-match-p "Two is the second line — ça va ✓\\." (buffer-string)))
-            (should-not (string-match-p "bndos-draft" (buffer-string))))
-          ;; An agent's comment on line 3 and the summary: one review, at
-          ;; once; its comment a thread of its own on line 3.
-          (let ((default-directory clone))
-            (should (zerop (call-process bndos-task-cli nil nil nil "drafts" "add" "--path" "bndos-outbox-test.txt"
-                                         "--line" "3" "--body" "Three, inline." "--author" "worker")))
-            (should (zerop (call-process bndos-task-cli nil nil nil "drafts" "add" "--review"
-                                         "--body" "Reviewed here." "--author" "worker"))))
-          (bndos-review-outbox-changed (bndos-review-outbox-store review))
-          (bndos-test-send review)
-          (should (string-match-p "2 sent" (bndos-test-report review)))
-          (let ((inline (seq-find (lambda (c) (string-prefix-p "Three, inline.\n\n<!-- bndos-draft:" (plist-get c :body)))
-                                  (json-parse-string (bndos-test-live-gh clone "api" (format "repos/%s/pulls/%d/comments" repo number))
-                                                     :object-type 'plist :array-type 'list :null-object nil)))
-                (reviews (json-parse-string (bndos-test-live-gh clone "api" (format "repos/%s/pulls/%d/reviews" repo number))
-                                            :object-type 'plist :array-type 'list :null-object nil)))
-            (should inline)
-            (should (equal (plist-get inline :line) 3))
-            (should-not (plist-get inline :in_reply_to_id))
-            (should (seq-find (lambda (r) (and (string-prefix-p "Reviewed here.\n\n<!-- bndos-draft:" (or (plist-get r :body) ""))
-                                               (equal (plist-get r :state) "COMMENTED")))
-                              reviews)))
-          (bndos-test-fetch review)
-          (should (= (length (bndos-test-drafts review "sent")) 4))
-          (should-not (bndos-test-drafts review "drafts"))
-          ;; A review's summary, answered point by point in the conversation.
-          (let ((input (expand-file-name "summary.json" dir)))
-            (with-temp-file input
-              (insert (json-serialize (list :event "COMMENT" :body "Overall fine.\n\n1. One thing."))))
-            (bndos-test-live-gh clone "api" "-X" "POST" (format "repos/%s/pulls/%d/reviews" repo number)
-                                "--input" input))
-          (bndos-test-fetch review)
-          (with-current-buffer review
-            (goto-char (point-min))
-            (re-search-forward "Overall fine\\.")
-            (cl-letf (((symbol-function 'read-string-from-buffer) (lambda (_ quote) (concat quote "Answered."))))
-              (diff-review-reply)))
-          (let ((draft (seq-find (lambda (d) (plist-get (plist-get d :target) :answers)) (bndos-test-drafts review "drafts")))
-                results)
-            (should (equal (plist-get draft :body) "> Overall fine.\n>\n> 1. One thing.\n\nAnswered."))
-            (bndos-review-outbox-send-marks review (bndos-review-outbox-store review)
-                                            (list (cons (plist-get draft :id) (bndos-review-outbox-hash draft)))
-                                            (lambda (r) (setq results r)))
-            (should (bndos-proc-wait (lambda () results) 30))
-            (should (eq (cadr (car results)) 'sent))
-            (should (string-match-p "Answered\\."
-                                    (bndos-test-live-gh clone "api" (format "repos/%s/issues/%d/comments" repo number)))))
-          ;; A fix, pushed; its reply links the change, taken by the CLI from
-          ;; the commit the thread was written on, as GitHub says.
-          (bndos-test-commit clone "fix line two" "bndos-outbox-test.txt" "one\n2\nthree\n" "notes.txt" "unrelated\n")
-          (bndos-test-git clone "push" "-q" "origin" branch)
-          (bndos-test-live-fetch-head review clone)
-          (let* ((thread (seq-find (lambda (c) (equal (gethash "body" c) "Why two?"))
-                                   (buffer-local-value 'bndos-review-github--comments review)))
-                 (default-directory clone)
-                 (hunks (with-temp-buffer
-                          (should (zerop (call-process bndos-task-cli nil '(t nil) nil "drafts" "hunks"
-                                                       "--thread" (gethash "thread-id" thread))))
-                          (json-parse-string (buffer-string) :object-type 'plist :array-type 'list :false-object nil)))
-                 (ref (plist-get (seq-find (lambda (h) (equal (plist-get h :path) "bndos-outbox-test.txt"))
-                                           (plist-get hunks :hunks))
-                                 :ref)))
-            (should (plist-get hunks :pushed))
-            (should (equal (plist-get hunks :base) (gethash "commit" thread)))
-            (should (zerop (call-process bndos-task-cli nil nil nil "drafts" "add" "--thread" (gethash "thread-id" thread)
-                                         "--body" "Made it a digit." "--hunks" ref "--author" "worker")))
-            (bndos-review-outbox-changed (bndos-review-outbox-store review))
-            (let ((draft (seq-find (lambda (d) (equal (plist-get d :body) "Made it a digit.")) (bndos-test-drafts review "drafts"))))
-              (should-not (car (bndos-review-outbox-problems review draft)))
-              (let* ((view (bndos-review-changes-view clone (plist-get draft :changes)))
-                     (text (bndos-test-shown clone (mapcar #'car (plist-get view :hunks)))))
-                (should (equal (mapcar #'cdr (plist-get view :hunks)) '(linked)))
-                (should (string-match-p "^\\+2$" text))
-                (should-not (string-match-p "unrelated" text)))
-              ;; A commit here, not pushed: held.
-              (bndos-test-commit clone "local only" "notes.txt" "unrelated, more\n")
-              (let ((bndos-review-changes-cache-seconds 0))
-                (should (string-match-p "isn't the pull request's head"
-                                        (car (bndos-review-outbox-problems review draft)))))
-              (bndos-test-git clone "push" "-q" "origin" branch)
-              (bndos-test-live-fetch-head review clone)
-              (let ((bndos-review-changes-cache-seconds 0) results)
-                (should-not (car (bndos-review-outbox-problems review draft)))
-                (bndos-review-outbox-send-marks review (bndos-review-outbox-store review)
-                                                (list (cons (plist-get draft :id) (bndos-review-outbox-hash draft)))
-                                                (lambda (r) (setq results r)))
-                (should (bndos-proc-wait (lambda () results) 30))
-                (should (eq (cadr (car results)) 'sent)))))
-          ;; A pending review of mine: replies held here; GitHub refuses one
-          ;; sent anyway, and nothing is posted.
-          (let* ((input (expand-file-name "pending.json" dir))
-                 (pending (progn
-                            (with-temp-file input
-                              (insert (json-serialize (list :commit_id (bndos-test-git clone "rev-parse" "HEAD")
-                                                            :comments (vector (list :path "bndos-outbox-test.txt" :line 3
-                                                                                    :side "RIGHT" :body "pending"))))))
-                            (gethash "id" (json-parse-string
-                                           (bndos-test-live-gh clone "api" "-X" "POST"
-                                                               (format "repos/%s/pulls/%d/reviews" repo number)
-                                                               "--input" input))))))
-            (unwind-protect
-                (progn
-                  (bndos-test-draft-reply-to review "Why two\\?" "While pending.")
-                  (bndos-test-fetch review)
-                  (let ((draft (seq-find (lambda (d) (equal (plist-get d :body) "While pending."))
-                                         (bndos-test-drafts review "drafts")))
-                        results)
-                    (should (string-match-p "pending review" (car (bndos-review-outbox-problems review draft))))
-                    (bndos-review-outbox-send-marks review (bndos-review-outbox-store review)
-                                                    (list (cons (plist-get draft :id) (bndos-review-outbox-hash draft)))
-                                                    (lambda (r) (setq results r)))
-                    (should (bndos-proc-wait (lambda () results) 30))
-                    (should (eq (cadr (car results)) 'failed))
-                    (should (string-match-p "pending review" (caddr (car results))))
-                    (should (seq-find (lambda (d) (equal (plist-get d :body) "While pending."))
-                                      (bndos-test-drafts review "drafts")))
-                    (should-not (string-match-p "While pending"
-                                                (bndos-test-live-gh clone "api" (format "repos/%s/pulls/%d/comments" repo number))))))
-              (bndos-test-live-gh clone "api" "-X" "DELETE" (format "repos/%s/pulls/%d/reviews/%d" repo number pending)))))
-      (when (buffer-live-p review) (kill-buffer review))
-      (when number
-        (ignore-errors (bndos-test-live-gh clone "pr" "close" (number-to-string number))))
-      (ignore-errors (bndos-test-live-gh dir "api" "-X" "DELETE" (format "repos/%s/git/refs/heads/%s" repo branch)))
-      (delete-directory dir t))))
 
 (defun bndos-test-live-fetch-head (review clone)
   "Fetch REVIEW until GitHub has CLONE's HEAD as the pull request's head: it

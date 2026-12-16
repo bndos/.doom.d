@@ -1,70 +1,82 @@
 #!/usr/bin/env bash
-# Byte-compile and run the tasks and review test suites in `emacs -Q --batch'
-# (with --gui, then the workspace tests in a GUI daemon running the whole
-# config: they need frames and Doom's workspaces).
-# against Doom's built packages.  No network, no model calls: git repos are
-# temporary, worktrunk (wt) is real, and agents are stub-acp-agent.py behind a
-# private Hydra daemon (its own HYDRA_ACP_HOME and port; skipped without
-# hydra-acp, or $HYDRA).
+# Run Emacs against a disposable Scindo daemon and the upstream ACP/forge peers.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-emacs=${EMACS:-$HOME/.local/bin/emacs}
-"$here/compile.sh"
-export XDG_STATE_HOME=$(mktemp -d)   # never touch the real task store
-export NO_UPDATE_NOTIFIER=1
-# Worktrunk as installed, whatever the user configured: worktrees beside the repo.
-export WORKTRUNK_CONFIG_PATH=$XDG_STATE_HOME/no-wt-config.toml WORKTRUNK_SYSTEM_CONFIG_PATH=$XDG_STATE_HOME/no-wt-system.toml
-export WORKTRUNK_WORKTREE_PATH="{{ repo_path }}/../{{ repo }}.{{ branch | sanitize }}"
+emacs=$(command -v "${EMACS:-emacs}")
+scindo=${SCINDO_SESSIONS_BIN:-$HOME/.local/bin/scindo-sessions}
+fixtures=${SCINDO_SESSIONS_FIXTURES:-$HOME/Projects/swivelnode-mono/swivelnode/crates/scindo-sessions/tests/fixtures}
+timeout=$(command -v timeout || command -v gtimeout)
+root=$(mktemp -d)
+daemon=
 cleanup() {
-  if [[ -n ${BNDOS_TEST_HYDRA:-} ]]; then "$BNDOS_TEST_HYDRA" daemon stop >/dev/null 2>&1 || true; fi
-  rm -rf "$XDG_STATE_HOME" "${HYDRA_ACP_HOME:-}"
+  if [[ -n $daemon ]]; then
+    kill -TERM "$daemon" 2>/dev/null || true
+    for _ in {1..50}; do
+      kill -0 "$daemon" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -KILL "$daemon" 2>/dev/null || true
+    wait "$daemon" 2>/dev/null || true
+  fi
+  rm -rf "$root"
 }
 trap cleanup EXIT
-if hydra=$(command -v "${HYDRA:-hydra-acp}"); then
-  export BNDOS_TEST_HYDRA=$hydra HYDRA_ACP_HOME=$(mktemp -d)   # never touch the real daemon
-  export BNDOS_TEST_STUB_LOG=$HYDRA_ACP_HOME/stub.log
-  export BNDOS_TEST_STUB_CANCEL_ONCE=$HYDRA_ACP_HOME/cancel-once
-  port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-  cat >"$HYDRA_ACP_HOME/config.json" <<JSON
-{"daemon": {"port": $port},
- "agents": {"bndos-stub": {"command": "python3", "args": ["-I", "$here/stub-acp-agent.py"],
-                           "env": {"STUB_LOG": "$BNDOS_TEST_STUB_LOG",
-                                   "STUB_CANCEL_ONCE": "$BNDOS_TEST_STUB_CANCEL_ONCE",
-                                   "STUB_PAST_SESSIONS": "past-1|earlier work,past-2|older work"}},
-            "bndos-stub-options": {"command": "python3", "args": ["-I", "$here/stub-acp-agent.py"],
-                                   "env": {"STUB_LOG": "$BNDOS_TEST_STUB_LOG", "STUB_MODELS_AS_CONFIG": "1"}}}}
-JSON
-else
-  echo "hydra-acp not found: skipping the Hydra integration tests" >&2
-fi
-status=0
-"$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
-  -l bndos-core-tests -l bndos-review-tests -l bndos-diff-review-tests -l bndos-cli-tests \
-  -l bndos-dashboard-tests -l bndos-skill-tests -l bndos-agent-integration-tests -l bndos-outbox-tests \
-  --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") t))' || status=$?
+trap 'exit 130' INT TERM
 
-if [[ ${1:-} == --gui ]]; then
-  # Its own task store and workspace files: Doom keeps the latter in its profile.
-  export WS_TEST_DIR=$(mktemp -d)/
-  gui=bndos-gui-$$
-  stop_gui() {
-    emacsclient -s "$gui" --eval '(progn (setq persp-auto-save-opt 0) (kill-emacs))' >/dev/null 2>&1 || true
-    rm -rf "$WS_TEST_DIR"
-  }
-  trap 'stop_gui; cleanup' EXIT
-  gcc_lib=$(dirname "$(gcc-16 -print-file-name=libemutls_w.a 2>/dev/null)" 2>/dev/null || true)
-  if XDG_STATE_HOME="$WS_TEST_DIR/state" LIBRARY_PATH="$gcc_lib" timeout 120 "${GUI_EMACS:-emacs}" \
-       --daemon="$gui" >"$WS_TEST_DIR/daemon.log" 2>&1; then
-    emacsclient -s "$gui" --eval "(setq persp-save-dir \"${WS_TEST_DIR}persp/\" persp-auto-save-opt 0)" >/dev/null
-    emacsclient -s "$gui" -n -c >/dev/null
-    sleep 3
-    unexpected=$(timeout 900 emacsclient -s "$gui" --eval \
-      "(progn (load \"$here/../workspaces/bndos-workspaces-tests.el\" nil t)
-              (bndos-ws-run \"${WS_TEST_DIR}results\" (or (getenv \"SELECTOR\") \"^bndos-ws-\")))")
-    cat "${WS_TEST_DIR}results"
-    [[ $unexpected == 0 ]] || status=1
-  else
-    cat "$WS_TEST_DIR/daemon.log"; status=1
-  fi
+umask 077
+mkdir "$root/bin" "$root/home" "$root/workspaces"
+for command in git curl python3 env bash sh cat mkdir rmdir rm sleep ls chmod dirname basename id sed grep true false printf mktemp echo; do
+  ln -s "$(type -P "$command")" "$root/bin/$command"
+done
+install -m 700 "$fixtures/forge.py" "$root/bin/gh"
+export PATH="$root/bin"
+if command -v hydra-acp || command -v bndos-task; then
+  echo "Legacy executables must be absent from the test PATH" >&2
+  exit 1
 fi
-exit $status
+unset SCINDO_SESSIONS_TOKEN SCINDO_SESSIONS_URL SCINDO_SESSIONS_DIR
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.test
+export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
+export SCINDO_TEST_FORGE="$root/forge.json"
+export BNDOS_TEST_WORKSPACES="$root/workspaces"
+export SCINDO_SESSIONS_DIR="$root/state" SCINDO_SESSIONS_BIN="$scindo"
+export BNDOS_TEST_FORGE_APPROVAL="$root/approval"
+printf '%s\n' 'fixture-only-approval-credential-0123456789' > "$BNDOS_TEST_FORGE_APPROVAL"
+printf '%s' '{}' > "$SCINDO_TEST_FORGE"
+python3 - "$fixtures/peer.py" > "$root/harnesses.json" <<'PY'
+import json
+import sys
+peer = sys.argv[1]
+json.dump({
+    "stub": {"protocol": "acp", "program": "python3", "args": [peer, "acp", "unique"],
+             "allowed_mcp": {"docs": {"transport": "http", "url": "https://fixture.example/mcp"}}},
+    "reviewer": {"protocol": "codex", "program": "python3", "args": [peer, "codex", "unique"]},
+}, sys.stdout)
+PY
+HOME="$root/home" "$scindo" daemon --listen 127.0.0.1:0 --workspace-root "$root/workspaces" \
+  --harnesses "$root/harnesses.json" --default-harness stub \
+  --forge-approval-file "$BNDOS_TEST_FORGE_APPROVAL" </dev/null >"$root/daemon.log" 2>&1 &
+daemon=$!
+for _ in {1..100}; do
+  address=$(sed -n 's/.*address=\(127\.0\.0\.1:[0-9]*\).*/\1/p' "$root/daemon.log")
+  if [[ -n $address && -s $SCINDO_SESSIONS_DIR/token ]]; then break; fi
+  if ! kill -0 "$daemon" 2>/dev/null; then cat "$root/daemon.log" >&2; exit 1; fi
+  sleep 0.1
+done
+[[ -n $address && -s $SCINDO_SESSIONS_DIR/token ]] || { cat "$root/daemon.log" >&2; exit 1; }
+export SCINDO_SESSIONS_URL="http://$address"
+
+if [[ ${1:-} == --private ]]; then
+  shift
+  "$timeout" 90 "$@" "$emacs"
+else
+  EMACS="$emacs" "$timeout" 90 "$here/compile.sh"
+  "$timeout" 90 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
+    -l bndos-scindo-tests --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") t))'
+  "$timeout" 240 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
+    -l bndos-core-tests -l bndos-review-tests -l bndos-diff-review-tests -l bndos-changes-tests \
+    -l bndos-outbox-tests -l bndos-skill-tests \
+    --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") t))'
+fi
