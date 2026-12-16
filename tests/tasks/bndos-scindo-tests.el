@@ -297,6 +297,10 @@
                     "--prompt" "permission" "--wait" "--timeout" "1")))
       (should (equal (plist-get started :protocol) "bndos-task/1"))
       (should (plist-get started :session_id))
+      ;; The one-second CLI wait can expire before the harness asks permission.
+      (should (bndos-proc-wait
+               (lambda () (plist-get (bndos-test-scindo-status (plist-get started :session_id)) :pending))
+               15))
       (let ((status (bndos-test-scindo-cli 0 "status" "--repo" repo "leader")))
         (should (equal (plist-get status :protocol) "bndos-task-status/2"))
         (should (equal (plist-get status :state) "waiting")))
