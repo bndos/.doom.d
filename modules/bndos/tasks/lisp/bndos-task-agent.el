@@ -81,11 +81,11 @@
   (bndos/task-canvas (or bndos-task-agent--session-id (user-error "No Scindo session in this buffer"))))
 
 (defun bndos-task-agent-show (id directory &optional action)
-  "Show the shell for ID in DIRECTORY and display its live canvas below it."
-  (pop-to-buffer (bndos-task-agent-attach id directory) action)
-  (display-buffer (bndos-task-canvas-buffer id)
-                  '((display-buffer-reuse-window display-buffer-in-direction)
-                    (direction . below) (window-height . 0.4))))
+  "Show and return the shell for ID in DIRECTORY, with its live canvas below."
+  (prog1 (pop-to-buffer (bndos-task-agent-attach id directory) action)
+    (display-buffer (bndos-task-canvas-buffer id)
+                    '((display-buffer-reuse-window display-buffer-in-direction)
+                      (direction . below) (window-height . 0.4)))))
 
 (defun bndos-task-agent-open (key)
   "Show the managed session for task KEY, offering to start one if needed."
