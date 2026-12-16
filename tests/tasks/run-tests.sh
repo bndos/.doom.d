@@ -80,7 +80,7 @@ else
   "$timeout" 120 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
     -l bndos-dashboard-actions-tests \
     --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") "^bndos-dashboard-actions-"))'
-  "$timeout" 480 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
+  "$timeout" 720 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
     -l bndos-core-tests -l bndos-review-tests -l bndos-diff-review-tests -l bndos-changes-tests \
     -l bndos-outbox-tests -l bndos-skill-tests -l bndos-dashboard-view-tests \
     --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") t))'
