@@ -11,9 +11,14 @@ import sys
 root = pathlib.Path(sys.argv[1]).resolve()
 source_path = pathlib.Path(sys.argv[2]).resolve()
 (owner_home,) = sys.argv[3:]
-db = sqlite3.connect(root / "state" / "sessions.sqlite3")
+destination = root / "state" / "sessions.sqlite3"
+if (destination.resolve() == source_path
+        or (destination.exists() and destination.samefile(source_path))):
+    raise SystemExit("Seed destination must be separate from the source registry")
+db = sqlite3.connect(destination)
 with sqlite3.connect(source_path.as_uri() + "?mode=ro", uri=True) as source:
     source.backup(db)
+db.execute("PRAGMA foreign_keys = ON")
 
 projects = list(db.execute("SELECT id, repo, data FROM session_projects"))
 repos = {
@@ -29,19 +34,24 @@ def git(*args):
                    stdin=subprocess.DEVNULL, check=True, timeout=180)
 
 
+def exists(path):
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
 def clone(entry):
     source, dest = entry
-    try:
-        pathlib.Path(source).stat()
-    except FileNotFoundError:
+    checkout = pathlib.Path(source)
+    if not exists(checkout):
         return None
     try:
         git("clone", "--quiet", "--local", "--no-hardlinks", "--", source, str(dest))
     except subprocess.CalledProcessError:
         # Registrations can outlive temporary workspaces, including during a backup.
-        try:
-            pathlib.Path(source).stat()
-        except FileNotFoundError:
+        if not exists(checkout):
             return None
         raise
     git("-C", str(dest), "remote", "set-url", "origin",
@@ -51,8 +61,6 @@ def clone(entry):
 
 with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
     copied = dict(entry for entry in pool.map(clone, repos.items()) if entry is not None)
-if not copied:
-    raise SystemExit("No registered project checkouts are available for load")
 copied_by_id = {identity: copied[repo] for identity, repo, _ in projects if repo in copied}
 
 
@@ -82,20 +90,17 @@ assert db.execute("SELECT count(*) FROM agent_tasks").fetchone() == (0,), (
 # Journal records stay available for inspection. Historical stack operations
 # refer to the old Git journals, so they cannot safely be acted on in the copy.
 db.execute("DELETE FROM session_stack_operations")
-for identity, repo, data in projects:
-    project = relocate_fields(json.loads(data))
-    project["defaults"] = {}
-    if project.get("folder"):
-        pathlib.Path(project["folder"]).mkdir(parents=True, exist_ok=True)
-    db.execute("UPDATE session_projects SET repo=?, data=? WHERE id=?",
-               (str(repos[repo]), json.dumps(project), identity))
 restored = {}
+skipped = []
 for identity, project_id, data in list(db.execute("SELECT id, project_id, data FROM session_project_tasks")):
-    source_worktree = json.loads(data).get("worktree")
-    task = relocate_fields(json.loads(data))
+    task = json.loads(data)
+    checkout = task.get("worktree")
+    if project_id not in copied_by_id or not checkout or not exists(pathlib.Path(checkout, ".git")):
+        skipped.append((identity,))
+        continue
+    relocate_fields(task)
     task["defaults"] = {}
-    if (project_id in copied_by_id and source_worktree and pathlib.Path(source_worktree, ".git").exists()
-            and not task.get("archived") and restored.get(project_id, 0) < 2):
+    if not task.get("archived") and restored.get(project_id, 0) < 2:
         repo = copied_by_id[project_id]
         branch = task["branch"]
         branch_ref = f"refs/remotes/origin/{branch}"
@@ -107,6 +112,19 @@ for identity, project_id, data in list(db.execute("SELECT id, project_id, data F
                 "-b", branch, task["worktree"], branch_ref)
             restored[project_id] = restored.get(project_id, 0) + 1
     db.execute("UPDATE session_project_tasks SET data=? WHERE id=?", (json.dumps(task), identity))
+# Review runs reference their task. Session journals remain available separately.
+db.executemany("DELETE FROM session_review_runs WHERE task_id=?", skipped)
+db.executemany("DELETE FROM session_project_tasks WHERE id=?", skipped)
+for identity, repo, data in projects:
+    if identity not in copied_by_id:
+        db.execute("DELETE FROM session_projects WHERE id=?", (identity,))
+        continue
+    project = relocate_fields(json.loads(data))
+    project["defaults"] = {}
+    if project.get("folder"):
+        pathlib.Path(project["folder"]).mkdir(parents=True, exist_ok=True)
+    db.execute("UPDATE session_projects SET repo=?, data=? WHERE id=?",
+               (str(copied[repo]), json.dumps(project), identity))
 for identity, cwd, data in list(db.execute("SELECT id, cwd, snapshot FROM agent_sessions")):
     session = relocate_fields(json.loads(data))
     session.update(state="stopped", active_prompt=None, pending=None, queued_prompts=0,
@@ -119,5 +137,8 @@ db.commit()
 for table in ("session_projects", "session_project_tasks", "agent_sessions", "agent_session_events"):
     print(table, db.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
 print("relocated_worktrees", sum(restored.values()))
-print("unavailable_projects", len(repos) - len(copied))
+print("unavailable_projects", len(projects) - len(copied_by_id))
+print("unavailable_tasks", len(skipped))
+if not copied:
+    raise SystemExit("No registered project checkouts are available for load")
 (root / "projects.json").write_text(json.dumps([str(path) for path in copied.values()]))
