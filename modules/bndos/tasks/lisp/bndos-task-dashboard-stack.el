@@ -98,10 +98,10 @@
           (insert (propertize "  Commit subjects unavailable for this replay.\n" 'face 'warning))))
       (insert "\n"))))
 
-(defun bndos-task-stack--render-commands (repo commands)
-  (when commands
+(defun bndos-task-stack--render-commands (repo commands &optional diagnostics)
+  (when (or commands diagnostics)
     (let ((body (make-overlay (point) (point)))
-          (label (format "Commands (%d)" (length commands))))
+          (label (if commands (format "Commands (%d)" (length commands)) "Diagnostics")))
       (bndos-task-preview-button
        label (lambda ()
                (overlay-put body 'invisible
@@ -119,6 +119,8 @@
                                                      (shell-quote-argument value)) into fields
                                      finally return (string-join fields " "))
                             "\n"))
+        (when diagnostics
+          (insert "\nScindo output\n" (replace-regexp-in-string "\r" "\n" diagnostics) "\n"))
         (move-overlay body start (point))
         (overlay-put body 'evaporate t)
         (overlay-put body 'invisible 'bndos-stack-commands)))))
@@ -156,7 +158,9 @@
 (defun bndos-task-stack--render-result (buffer repo result)
   (let ((id (plist-get result :id))
         (state (plist-get result :state))
-        (plan (plist-get result :plan)))
+        (plan (plist-get result :plan))
+        (conflict (plist-get result :conflict))
+        (problem (plist-get result :error)))
     (setq bndos-task-stack--undo
           (when (equal state "completed")
             (lambda () (bndos-task-stack-preview repo (list :action "undo" :id id)))))
@@ -169,9 +173,10 @@
                        (capitalize (replace-regexp-in-string "_" " " state))
                        (or (plist-get result :applied_steps) 0) (length (plist-get plan :moves))
                        (or (plist-get result :restored_steps) 0)))
-       (when-let* ((problem (plist-get result :error)))
-         (insert (propertize (bndos-task-stack--warning repo problem) 'face 'warning) "\n\n"))
-       (when-let* ((conflict (plist-get result :conflict)))
+       (when (and problem (not conflict))
+         (let ((line (car (split-string (bndos-task-stack--warning repo problem) "[\r\n]+" t))))
+           (when line (insert (propertize line 'face 'warning) "\n\n"))))
+       (when conflict
          (bndos-task-stack--render-conflict buffer repo id conflict))
        (when (member state '("conflict" "failed" "running" "completing" "aborting"))
          (bndos-task-preview-button "Abort"
@@ -195,7 +200,7 @@
        (when bndos-task-stack--undo
          (insert "Backup kept, undo with u.\n\n"))
        (unless (member state '("aborted" "undone"))
-         (bndos-task-stack--render-commands repo (plist-get plan :commands)))))))
+         (bndos-task-stack--render-commands repo (plist-get plan :commands) problem))))))
 
 (defun bndos-task-stack--submit (buffer repo operation)
   (with-current-buffer buffer

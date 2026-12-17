@@ -201,6 +201,9 @@
               (bndos-test-actions-apply preview)
               (should (bndos-test-actions-text preview "Conflict in conflict"))
               (with-current-buffer preview
+                (goto-char (point-min))
+                (should (search-forward "hint:" nil t))
+                (should (invisible-p (1- (point))))
                 (let ((buttons (cl-loop for button = (next-button (point-min))
                                         then (next-button (button-end button))
                                         while button collect (cons (button-label button) button))))
