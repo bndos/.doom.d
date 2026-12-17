@@ -287,6 +287,31 @@
         (bndos-task-watch-mode -1)
         (when (buffer-live-p dash) (kill-buffer dash))))))
 
+(ert-deftest bndos-scindo-dashboard-indicates-feed-loss-and-recovery ()
+  (bndos-test-with-repo repo
+    (let ((default-directory repo)
+          dash)
+      (unwind-protect
+          (save-window-excursion
+            (setq dash (bndos/task-dashboard))
+            (should (bndos-proc-wait
+                     (lambda ()
+                       (with-current-buffer dash
+                         (and (process-live-p bndos-task-watch--project-stream)
+                              (hash-table-p bndos-task--view-source))))
+                     10))
+            (with-current-buffer dash
+              (delete-process bndos-task-watch--project-stream)
+              (should (equal bndos-task--problem "Reconnecting to Scindo…")))
+            (should (bndos-proc-wait
+                     (lambda ()
+                       (with-current-buffer dash
+                         (and (process-live-p bndos-task-watch--project-stream)
+                              (not bndos-task--problem))))
+                     10)))
+        (bndos-task-watch-mode -1)
+        (when (buffer-live-p dash) (kill-buffer dash))))))
+
 (ert-deftest bndos-scindo-import-legacy-copy ()
   (bndos-test-with-repo repo
     (let* ((worktree (bndos-test-worktree repo "legacy" "main"))

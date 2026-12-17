@@ -50,9 +50,15 @@
              bndos-task-watch--claims)))
 
 (defun bndos-task-watch--stop-project ()
-  (when (process-live-p bndos-task-watch--project-stream)
-    (delete-process bndos-task-watch--project-stream))
-  (setq bndos-task-watch--project-stream nil))
+  (let ((stream bndos-task-watch--project-stream))
+    (setq bndos-task-watch--project-stream nil)
+    (when (process-live-p stream)
+      (delete-process stream))))
+
+(defun bndos-task-watch--reconnecting ()
+  (unless bndos-task--problem
+    (setq bndos-task--problem "Reconnecting to Scindo…")
+    (bndos-task--schedule-view)))
 
 (defun bndos-task-watch-project ()
   "Start the scoped event stream for a project or session history dashboard."
@@ -66,7 +72,12 @@
                  (lambda (snapshot)
                    (when (buffer-live-p buffer)
                      (with-current-buffer buffer (bndos-task-dashboard-queue-view snapshot))))
-                 #'ignore))
+                 (lambda (process)
+                   (when (buffer-live-p buffer)
+                     (with-current-buffer buffer
+                       (when (eq process bndos-task-watch--project-stream)
+                         (setq bndos-task-watch--project-stream nil)
+                         (bndos-task-watch--reconnecting)))))))
         (file-error nil)))
     (add-hook 'kill-buffer-hook #'bndos-task-watch--stop-project nil t)
     (add-hook 'change-major-mode-hook #'bndos-task-watch--stop-project nil t)))
@@ -81,7 +92,10 @@
                  "/v1/dashboard/events" #'bndos-task-dashboard-accept-snapshot
                  (lambda (process)
                    (when (eq process bndos-task-watch--stream)
-                     (setq bndos-task-watch--stream nil))))))
+                     (setq bndos-task-watch--stream nil)
+                     (when-let* ((buffer (get-buffer bndos-task-dashboard-buffer)))
+                       (with-current-buffer buffer
+                         (bndos-task-watch--reconnecting))))))))
         (unless (hash-table-p bndos-task--snapshot)
           (bndos-task-dashboard-refresh-sessions)))
     (file-error nil))
@@ -97,9 +111,11 @@
         (setq bndos-task-watch--timer (run-at-time 0 5 #'bndos-task-watch-check)))
     (remove-hook 'bndos-task-dashboard-snapshot-hook #'bndos-task-watch--consider)
     (when bndos-task-watch--timer (cancel-timer bndos-task-watch--timer))
-    (when (process-live-p bndos-task-watch--stream) (delete-process bndos-task-watch--stream))
+    (let ((stream bndos-task-watch--stream))
+      (setq bndos-task-watch--stream nil)
+      (when (process-live-p stream) (delete-process stream)))
     (dolist (buffer (bndos-task--dashboard-buffers))
       (with-current-buffer buffer (bndos-task-watch--stop-project)))
-    (setq bndos-task-watch--timer nil bndos-task-watch--stream nil)))
+    (setq bndos-task-watch--timer nil)))
 
 (provide 'bndos-task-watch)
