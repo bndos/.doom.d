@@ -3,7 +3,9 @@
 ;; load-path so the libraries can be compiled and tested with `emacs -Q --batch'.
 (let* ((here (file-name-directory (or load-file-name buffer-file-name)))
        (doomdir (expand-file-name "../../" here))
-       (build (expand-file-name (format "~/.config/emacs/.local/straight/build-%s" emacs-version))))
+       (build (expand-file-name
+               (or (getenv "BNDOS_TEST_BUILD_DIR")
+                   (format "~/.config/emacs/.local/straight/build-%s" emacs-version)))))
   (dolist (dir (directory-files build t "\\`[^.]"))
     (when (file-directory-p dir) (add-to-list 'load-path dir)))
   (dolist (dir '("modules/bndos/git/lisp" "modules/bndos/git/lisp/diff-review"

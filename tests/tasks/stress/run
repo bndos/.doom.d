@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Launch a private Scindo daemon and Doom GUI, run the load probe, then soak.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd -P)
+config=$(cd "$here/../../.." && pwd -P)
+source_core=${STRESS_DOOM_CORE:-$HOME/.config/emacs}
+source_db=${STRESS_SOURCE_DB:-$HOME/.scindo/sessions/sessions.sqlite3}
+scindo=${SCINDO_SESSIONS_BIN:-$HOME/.local/bin/scindo-sessions}
+fixtures=${SCINDO_SESSIONS_FIXTURES:-$HOME/Projects/swivelnode-mono/swivelnode/crates/scindo-sessions/tests/fixtures}
+emacs=${EMACS:-/Applications/Emacs.app/Contents/MacOS/Emacs}
+emacsclient=$(command -v emacsclient)
+timeout=$(command -v timeout || command -v gtimeout)
+seconds=${STRESS_SECONDS:-7200}
+evidence=${STRESS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/emacs-stress-results.XXXXXXXX")}
+mkdir -p "$evidence"
+evidence=$(cd "$evidence" && pwd -P)
+root=$(mktemp -d /tmp/emacs-stress.XXXXXXXX)
+root=$(cd "$root" && pwd -P)
+daemon=
+load=
+cleanup() {
+  if [[ -s $root/gui.pid ]]; then
+    pid=$(cat "$root/gui.pid")
+    if ps -p "$pid" -o command= | grep -F -- "$root/doom-core" >/dev/null; then
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
+  fi
+  if [[ -n $load ]]; then kill "$load" 2>/dev/null || true; fi
+  if [[ -n $daemon ]]; then
+    kill "$daemon" 2>/dev/null || true
+    wait "$daemon" 2>/dev/null || true
+  fi
+  for f in seed.log sync.log daemon.log load.log latency.jsonl latency-summary.jsonl soak.jsonl rss.tsv gui.err; do
+    if [[ -f $root/$f ]]; then cp "$root/$f" "$evidence/"; fi
+  done
+  rm -rf "$root"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+printf 'Private run %s\nEvidence %s\n' "$root" "$evidence"
+mkdir -p "$root"/{repos,worktrees,home,state,sockets,bin,doom-core,local/straight}
+python3 "$here/seed.py" "$root" "$source_db" "$HOME" > "$root/seed.log"
+git -C "$source_core" archive HEAD | tar -xf - -C "$root/doom-core"
+cp -cR "$source_core/.git" "$root/doom-core/.git"
+git -C "$source_core/sources/doom+" archive HEAD | tar -xf - -C "$root/doom-core/sources/doom+"
+cp -cR "$source_core/.local/straight/repos" "$root/local/straight/repos"
+
+export STRESS_ROOT="$root"
+export STRESS_SECONDS="$seconds"
+printf '%s\n' "$scindo" > "$root/scindo-bin"
+python3 - "$root" "$here/peer.py" "$(command -v python3)" "$fixtures/peer.py" <<'PY'
+import json, pathlib, shutil, sys
+root, peer, python, fixture = sys.argv[1:]
+harnesses = {
+    "stress": {"protocol": "acp", "program": python, "args": [peer]},
+    "reviewer": {"protocol": "codex", "program": python,
+                 "args": [fixture, "codex", "unique"]},
+}
+for harness in ("codex-acp", "claude-agent-acp"):
+    if program := shutil.which(harness):
+        harnesses[harness] = {"protocol": "acp", "program": program}
+pathlib.Path(root, "harnesses.json").write_text(json.dumps(harnesses))
+PY
+install -m 700 "$fixtures/forge.py" "$root/bin/gh"
+printf '{}\n' > "$root/forge.json"
+
+safe_path="$root/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+env HOME="$root/home" DOOMDIR="$config" DOOMLOCALDIR="$root/local" \
+  EMACSDIR="$root/doom-core" EMACS="$emacs" XDG_DATA_HOME="$root/home/.local/share" \
+  "$timeout" -k 15 "${STRESS_SYNC_TIMEOUT:-2400}" "$root/doom-core/bin/doom" sync -e \
+  > "$root/sync.log" 2>&1
+
+"$timeout" -k 5 "$((seconds + 180))" env -i HOME="$root/home" PATH="$safe_path" \
+  TMPDIR="$root" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  GIT_AUTHOR_NAME="Stress Fixture" GIT_AUTHOR_EMAIL=fixture@example.test \
+  GIT_COMMITTER_NAME="Stress Fixture" GIT_COMMITTER_EMAIL=fixture@example.test \
+  SCINDO_TEST_FORGE="$root/forge.json" \
+  "$scindo" daemon --listen 127.0.0.1:0 --state-dir "$root/state" \
+  --workspace-root "$root/repos" --workspace-root "$root/worktrees" \
+  --harnesses "$root/harnesses.json" --default-harness stress > "$root/daemon.log" 2>&1 &
+daemon=$!
+for _ in {1..100}; do
+  address=$(sed -n 's/.*address=\(127\.0\.0\.1:[0-9]*\).*/\1/p' "$root/daemon.log" | tail -1)
+  if [[ -n $address && -s $root/state/token ]]; then break; fi
+  kill -0 "$daemon"
+  sleep 0.2
+done
+[[ -n $address && $address != 127.0.0.1:7358 && -s $root/state/token ]]
+printf '%s\n' "$address" > "$root/address"
+cat > "$root/bootstrap.el" <<'EL'
+(require 'server)
+(setq server-name "stress"
+      server-socket-dir (expand-file-name "sockets" (getenv "BNDOS_STRESS_ROOT"))
+      warning-minimum-level :warning
+      native-comp-async-report-warnings-errors t
+      bndos-task-session-program (getenv "SCINDO_SESSIONS_BIN"))
+(with-temp-file (expand-file-name "gui.pid" (getenv "BNDOS_STRESS_ROOT"))
+  (insert (number-to-string (emacs-pid))))
+(run-at-time (+ 170 (string-to-number (getenv "STRESS_SECONDS"))) nil #'kill-emacs)
+(server-start)
+EL
+open -n -a Emacs --stdout "$root/gui.log" --stderr "$root/gui.err" \
+  --env "HOME=$root/home" --env "PATH=$safe_path" --env "TMPDIR=$root" \
+  --env "DOOMDIR=$config" --env "DOOMLOCALDIR=$root/local" --env "EMACSDIR=$root/doom-core/" \
+  --env "GIT_CONFIG_GLOBAL=/dev/null" --env "GIT_CONFIG_NOSYSTEM=1" \
+  --env "SCINDO_SESSIONS_URL=http://$address" --env "SCINDO_SESSIONS_DIR=$root/state" \
+  --env "SCINDO_SESSIONS_BIN=$scindo" --env "BNDOS_STRESS_ROOT=$root" \
+  --env "STRESS_SECONDS=$seconds" \
+  --args --init-directory "$root/doom-core/" -l "$root/bootstrap.el"
+export STRESS_SOCKET="$root/sockets/stress"
+for _ in {1..150}; do
+  [[ ! -S $STRESS_SOCKET ]] || break
+  sleep 0.2
+done
+client() { "$timeout" 30 "$emacsclient" --socket-name "$STRESS_SOCKET" --eval "$@"; }
+client "(unless (and (display-graphic-p) (not init-file-had-error) (featurep 'doom)) (error \"Doom GUI did not initialize\"))"
+client "(load \"$here/gui.el\")"
+client '(stress-dashboard-frames)'
+client '(progn (run-at-time 0 60 (quote stress-resource-sample)) (run-at-time 180 300 (quote stress-reopen-dashboard)))'
+"$timeout" -k 5 180 python3 "$here/load.py" "$root" > "$root/load.log" 2>&1 &
+load=$!
+for _ in {1..120}; do
+  [[ ! -s $root/load-sessions.json ]] || break
+  kill -0 "$load"
+  sleep 0.25
+done
+client '(stress-run-key-probe 600 0.08)'
+wait "$load"
+load=
+python3 "$here/soak.py" "$root" "$emacsclient" "$STRESS_SOCKET" "$seconds"
+python3 "$here/latency.py" "$root/latency.jsonl" | tee "$root/latency-summary.jsonl"
