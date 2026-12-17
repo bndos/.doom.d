@@ -107,10 +107,16 @@
   (if (bndos-scindo--port-free-p)
       (when service-active
         (user-error "Scindo is active but its sessions cannot be checked"))
-    (let ((sessions (json-parse-string
-                     (bndos-scindo--run binary "--state-dir" (bndos-scindo--state)
-                                        "--url" bndos-scindo--url "sessions")
-                     :object-type 'plist)))
+    (let* ((process-environment (copy-sequence process-environment))
+           ;; Use the manager's local admin token when checking all sessions.
+           (sessions (progn
+                       (setenv "SCINDO_SESSIONS_TOKEN" nil)
+                       (setenv "NO_PROXY" "127.0.0.1")
+                       (setenv "no_proxy" "127.0.0.1")
+                       (json-parse-string
+                        (bndos-scindo--run binary "--state-dir" (bndos-scindo--state)
+                                           "--url" bndos-scindo--url "sessions")
+                        :object-type 'plist))))
       (unless (and (vectorp sessions)
                    (seq-every-p (lambda (session) (stringp (plist-get session :state))) sessions))
         (user-error "Unexpected Scindo session list"))
