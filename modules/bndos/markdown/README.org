@@ -21,3 +21,4 @@ Code fences use installed language grammars or conventional fontification
 where available. Redisplay skips installation prompts for optional grammars.
 The header keeps the project path. Use Imenu for the heading index, which is
 built when requested.
+Markdown keeps its Tree-sitter mode when a file contains long generated lines.

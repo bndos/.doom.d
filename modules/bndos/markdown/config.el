@@ -33,3 +33,7 @@
   :around #'breadcrumb--ipath-alist
   (unless (derived-mode-p 'markdown-ts-mode)
     (apply fn args)))
+
+;; Keep the Tree-sitter mode for Markdown files with long generated lines.
+(setq-hook! 'markdown-ts-mode-hook so-long-target-modes nil)
+(add-hook 'markdown-ts-mode-hook #'bndos-markdown-enable-image-fontification-h)

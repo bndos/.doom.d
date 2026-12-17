@@ -4,6 +4,7 @@
 (require 'ein-worksheet)
 (require 'markdown-ts-appear)
 
+(declare-function bndos-markdown-enable-image-fontification-h "bndos/markdown/autoload/mode")
 (declare-function bndos-markdown-ensure-parsers "bndos/markdown/autoload/mode")
 (declare-function markdown-ts-appear-table--render "markdown-ts-appear-table" (&optional width))
 
@@ -34,6 +35,7 @@
           (markdown-ts-appear-diagram-renderers nil))
       (delay-mode-hooks (markdown-ts-mode))
       (font-lock-mode 1)
+      (bndos-markdown-enable-image-fontification-h)
       (markdown-ts-appear-mode 1)
       (font-lock-ensure)
       (when (eq markdown-ts-appear-table-style 'wrapped)

@@ -16,3 +16,9 @@ pinned to tree-sitter-markdown v0.4.1
   (interactive)
   (bndos-markdown-ensure-parsers)
   (markdown-ts-mode))
+
+;;;###autoload
+(defun bndos-markdown-enable-image-fontification-h ()
+  "Honor inline images at the default Tree-sitter font-lock level."
+  (when markdown-ts-inline-images
+    (treesit-font-lock-recompute-features '(image-preview))))
