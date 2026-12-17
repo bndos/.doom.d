@@ -1,4 +1,4 @@
-]2;bndos-dr-up-ajgs/repo--- diff-review.el	2026-11-21 13:20:10
+--- diff-review.el
 +++ b/diff-review.el
 @@ -88,6 +88,7 @@
  (require 'json)
@@ -232,11 +232,10 @@
  
  ;;;; Comments
  
-@@ -529,10 +638,71 @@
-   "A short id no comment of the review has."
+@@ -530,9 +639,70 @@
    (cl-loop for id = (format "%06x" (random #x1000000))
             unless (diff-review--comment id) return id))
-+
+
 +(defun diff-review--all-comments ()
 +  "bndos: the review's comments, then the external ones."
 +  (if diff-review-external-comments
@@ -284,7 +283,7 @@
 +      (if (gethash "resolved" comment)
 +          (cons "Resolved" 'diff-review-state-resolved)
 +        (cons "Open" 'diff-review-state-open))))
- 
++
 +(defun diff-review--chip (comment &optional width)
 +  "bndos: COMMENT's state as a chip, padded to WIDTH columns."
 +  (pcase-let* ((`(,name . ,face) (diff-review--state comment))
@@ -748,15 +747,18 @@
                        (buffer-list))
        (remove-hook 'window-buffer-change-functions #'diff-review--follow)
        (remove-hook 'find-file-hook #'diff-review--protect))))
-@@ -1236,23 +1577,26 @@
+@@ -1235,24 +1576,28 @@
+
  (defun diff-review-sidebar--header ()
    "The sidebar's header line: the head and the review's summary."
-   (diff-review--in-review
+-  (diff-review--in-review
 -    (concat (propertize (format " %s  " diff-review--head-name) 'face 'bold)
 -            (diff-review--summary))))
-+    (if diff-review-host (diff-review--host-header)   ; bndos
-+      (concat (propertize (format " %s  " diff-review--head-name) 'face 'bold)
-+              (diff-review--summary)))))
++  (when-let* ((review (diff-review--review-buffer)))
++    (with-current-buffer review
++      (if diff-review-host (diff-review--host-header)   ; bndos
++        (concat (propertize (format " %s  " diff-review--head-name) 'face 'bold)
++                (diff-review--summary))))))
  
  (defun diff-review-sidebar--render ()
    "Redraw the sidebar.  The sidebar buffer must be current."
@@ -783,7 +785,7 @@
          (when (and moved diff-review--index)   ; show the new file, else keep the folds
            (magit-section-reveal (magit-current-section)))))))
  
-@@ -1306,11 +1650,65 @@
+@@ -1306,11 +1651,65 @@
    "Delete the windows of the sidebar buffer being killed."
    (mapc #'diff-review--detach (get-buffer-window-list nil nil t)))
  
@@ -850,7 +852,7 @@
        (with-current-buffer (window-buffer window)
          (if (derived-mode-p 'diff-review-sidebar-mode)
              (let ((main (window-parameter window 'diff-review-main)))
-@@ -1325,7 +1723,84 @@
+@@ -1325,6 +1724,83 @@
              (unless (eq (and sidebar (window-buffer sidebar)) wanted)
                (when sidebar (diff-review--detach sidebar))
                (when wanted (diff-review--attach window wanted)))))))))
@@ -925,17 +927,16 @@
 +    (add-hook 'kill-buffer-hook #'diff-review--host-end nil t)
 +    (add-hook 'window-buffer-change-functions #'diff-review--follow))
 +  (diff-review-toggle-sidebar))
- 
++
 +(defun diff-review-host-sidebar-visible-p (&optional buffer)
 +  "Non-nil when BUFFER (default the current one) shows its sidebar."
 +  (with-current-buffer (or buffer (current-buffer))
 +    (and diff-review--sidebar-enabled (buffer-live-p diff-review--sidebar)
 +         (get-buffer-window diff-review--sidebar t) t)))
-+
+
  ;;;; Showing a file
  
- (defun diff-review--main-window ()
-@@ -1553,7 +2028,9 @@
+@@ -1553,7 +2029,9 @@
    "The buffer that shows FILE as the review has it, made or brought up to date.
  The review buffer must be current."
    (cond ((equal (plist-get file :status) "D") (diff-review--blob-for file))
@@ -946,7 +947,7 @@
          (t (find-file-noselect (expand-file-name (plist-get file :path) diff-review--root)))))
  
  (defun diff-review--refresh-files ()
-@@ -1582,6 +2059,7 @@
+@@ -1582,6 +2060,7 @@
    (unless (< -1 i (length diff-review--files))
      (user-error "The review has no files"))
    (setq diff-review--index i)
@@ -954,7 +955,7 @@
    (let* ((file (diff-review--file i))
           (path (plist-get file :path))
           (buffer (diff-review--file-buffer file)))
-@@ -1589,14 +2067,23 @@
+@@ -1589,14 +2068,23 @@
        (when (and (not (eq other buffer))
                   (equal (buffer-local-value 'diff-review--file-path other) path))
          (diff-review--drop other)))
@@ -981,7 +982,7 @@
  
  ;;;; The file side
  
-@@ -1613,23 +2100,39 @@
+@@ -1613,23 +2101,39 @@
        (while (re-search-forward diff-hunk-header-re-unified nil t)
          (let ((line (diff-review--hunk-field 3))   ; the new side
                (count (diff-review--hunk-field 4))
@@ -1026,7 +1027,7 @@
  
  (defun diff-review--last-line ()
    "The last line with text in the whole buffer, narrowed or not."
-@@ -1654,24 +2157,68 @@
+@@ -1654,24 +2158,68 @@
          face
        (list face `(:background ,borrowed :extend t)))))
  
@@ -1100,10 +1101,11 @@
            (push overlay diff-review--overlays))
          (forward-line 1)))))
  
-@@ -1688,10 +2235,151 @@
+@@ -1687,11 +2235,152 @@
+           (font-lock-ensure)
            (split-string (buffer-string) "\n")))
      (error (mapcar #'copy-sequence lines))))
- 
++
 +(defcustom diff-review-refine nil
 +  "bndos: whether a change's changed words are marked, as in `diff-refine-hunk'.
 +Only changes with removed and added lines, each no longer than
@@ -1113,7 +1115,7 @@
 +(defcustom diff-review-refine-max-lines 40
 +  "bndos: the most lines a side of a change may have to be refined."
 +  :type 'integer)
-+
+
 +(defface diff-review-refine-removed '((t :inherit diff-refine-removed))
 +  "bndos: face for the removed words of a refined change.")
 +(defface diff-review-refine-added '((t :inherit diff-refine-added))
@@ -1253,7 +1255,7 @@
      (mapconcat (lambda (text)
                   (when tint (add-face-text-property 0 (length text) tint t text))
                   (concat mark text (propertize "\n" 'face tint)))
-@@ -1700,6 +2388,9 @@
+@@ -1700,6 +2389,9 @@
  (defun diff-review--decorate ()
    "Add the inline removed lines, the added tint, the fringe bars and the folds."
    (diff-review--undecorate)
@@ -1263,7 +1265,7 @@
    (let* ((inline (diff-review--in-review diff-review--inline-removed))
           (added (and diff-review-tint-added (diff-review--tint 'diff-review-added 'diff-added)))
           (removed (and diff-review-tint-removed
-@@ -1718,29 +2409,92 @@
+@@ -1718,29 +2410,92 @@
            (overlay-put overlay 'face removed)
            (push overlay diff-review--overlays)
            (diff-review--bars (point-min) (count-lines (point-min) (point-max))
@@ -1378,7 +1380,7 @@
  (defun diff-review--fold ()
    "Hide unchanged lines beyond `diff-review-context' of any hunk."
    (let ((last (line-number-at-pos (point-max)))
-@@ -1816,10 +2570,10 @@
+@@ -1816,10 +2571,10 @@
  hangs under the line before."
    (let* ((lines (diff-review--comment-lines comment))
           (old (gethash "blob" comment))
@@ -1393,13 +1395,10 @@
           (drawn (or mapped lines))
           (last (diff-review--last-line)))
      (list (min (car drawn) last) (min (cdr drawn) last) (not mapped))))
-@@ -1830,13 +2584,81 @@
+@@ -1830,13 +2585,81 @@
        (concat (match-string 1 at) " " (match-string 2 at))
      (or at "")))
  
--(defun diff-review--body-lines (body width)
--  "BODY as lines no wider than WIDTH, each paragraph filled; blank lines kept."
--  (with-temp-buffer
 +(defcustom diff-review-markdown t
 +  "bndos: render comment bodies as markdown, when markdown-mode is there."
 +  :type 'boolean)
@@ -1465,12 +1464,13 @@
 +       (or (get mode 'derived-mode-parent)
 +           (rassq mode auto-mode-alist))))
 +
-+(defun diff-review--body-lines (body width)
+ (defun diff-review--body-lines (body width)
+-  "BODY as lines no wider than WIDTH, each paragraph filled; blank lines kept."
 +  "BODY as lines no wider than WIDTH, each paragraph filled; blank lines kept.
 +bndos: rendered as markdown with `diff-review-markdown'."
 +  (if (and diff-review-markdown (require 'markdown-mode nil t))
 +      (split-string (diff-review--markdown body width) "\n")
-+  (with-temp-buffer
+   (with-temp-buffer
      (insert (or body ""))
      (let ((fill-column width))
        (fill-region (point-min) (point-max)))
@@ -1479,7 +1479,7 @@
  
  (defun diff-review--thread-string (comment first last stale open)
    "COMMENT drawn under its lines FIRST to LAST: in full when OPEN, else one line.
-@@ -1844,7 +2666,7 @@
+@@ -1844,7 +2667,7 @@
  mark.  Every row carries the fringe bar the range has, so range and thread
  read as one block.  Bodies fill at the buffer's `fill-column', less the
  margin; the keys are hinted where they are bound, in a file."
@@ -1488,7 +1488,7 @@
           (width (max 20 (- fill-column 4)))
           (who (lambda (m)
                  (concat (propertize (or (gethash "author" m) "?") 'face 'diff-review-comment-author)
-@@ -1852,28 +2674,46 @@
+@@ -1852,28 +2675,46 @@
           (replies (or (gethash "replies" comment) []))
           (lines
            (list (concat
@@ -1553,7 +1553,7 @@
          (push (concat "  " (diff-review--key-hints
                              '((diff-review-reply . "reply")
                                (diff-review-toggle-resolved . "resolve")
-@@ -1895,21 +2735,128 @@
+@@ -1895,21 +2736,128 @@
    (cons (line-number-at-pos (overlay-start overlay) t)
          (line-number-at-pos (max (overlay-start overlay) (1- (overlay-end overlay))) t)))
  
@@ -1691,7 +1691,7 @@
  
  (defun diff-review--decorate-comments ()
    "Draw this file's threads, each under the last line of its range.
-@@ -1921,7 +2868,9 @@
+@@ -1921,7 +2869,9 @@
           (comments (diff-review--in-review (diff-review--file-comments path)))
           (blob (and comments (diff-review--buffer-blob))))
      (dolist (comment comments)
@@ -1702,7 +1702,7 @@
          (pcase-let* ((`(,first ,last ,stale) (diff-review--thread-lines comment blob))
                       (overlay (make-overlay (diff-review--line-pos first)
                                              (diff-review--line-pos (1+ last)) nil t nil)))
-@@ -1929,8 +2878,10 @@
+@@ -1929,8 +2879,10 @@
            (overlay-put overlay 'diff-review-stale stale)
            (overlay-put overlay 'priority 1)      ; the open tint over the added one
            (push overlay diff-review--overlays)
@@ -1715,7 +1715,7 @@
            (diff-review--redraw-thread overlay nil))))
      (diff-review--track-threads)))
  
-@@ -1944,10 +2895,12 @@
+@@ -1944,10 +2896,12 @@
    "Open the threads point is at and close the ones it left.
  On `post-command-hook' in a file under review; nothing elsewhere."
    (when diff-review-file-mode
@@ -1730,7 +1730,7 @@
            (unless (eq open (overlay-get overlay 'diff-review-open))
              (diff-review--redraw-thread overlay open)))))))
  
-@@ -1957,13 +2910,29 @@
+@@ -1957,13 +2911,29 @@
    (recenter diff-review-hunk-recenter)
    (diff-review--track-threads))
  
@@ -1761,7 +1761,7 @@
  
  (defun diff-review--goto-comment (id)
    "Show comment ID where it is: its file at its lines.
-@@ -1971,7 +2940,12 @@
+@@ -1971,7 +2941,12 @@
    (let* ((comment (or (diff-review--comment id) (user-error "No comment %s" id)))
           (path (gethash "path" comment))
           (i (and path (diff-review--file-index path))))
@@ -1775,7 +1775,7 @@
            (t (message "The review has no file %s" (or path "to show this in"))))))
  
  (defun diff-review--region-lines ()
-@@ -1982,6 +2956,23 @@
+@@ -1982,6 +2957,23 @@
          (cons first (max first (line-number-at-pos (max (region-beginning) (1- (region-end))) t))))
      (let ((line (line-number-at-pos nil t))) (cons line line))))
  
@@ -1799,7 +1799,7 @@
  (defun diff-review--read-body (prompt)
    "Read a comment body in a buffer, with PROMPT; empty is refused."
    (let ((body (string-trim-right (read-string-from-buffer prompt ""))))
-@@ -1989,9 +2980,11 @@
+@@ -1989,9 +2981,11 @@
      body))
  
  (defun diff-review--thread-here ()
@@ -1814,7 +1814,7 @@
      (cond ((null comments) (user-error "No comment on this line"))
            ((null (cdr comments)) (car comments))
            (t (let* ((names (mapcar (lambda (c)   ; the id: two may read the same
-@@ -2003,21 +2996,64 @@
+@@ -2003,21 +2997,64 @@
                 (cdr (assoc pick names)))))))
  
  (defun diff-review-comment ()
@@ -1886,7 +1886,7 @@
    (let ((id (gethash "id" comment)))
      (diff-review--in-review
        (diff-review--modify-comments
-@@ -2028,8 +3064,15 @@
+@@ -2028,8 +3065,15 @@
  (defun diff-review-reply ()
    "Reply to the comment thread at point."
    (interactive)
@@ -1904,7 +1904,7 @@
      (diff-review--change-comment
       comment
       (lambda (c)
-@@ -2056,7 +3099,7 @@
+@@ -2056,7 +3100,7 @@
  (defun diff-review-delete-comment ()
    "Delete the comment thread at point, replies included."
    (interactive)
@@ -1913,17 +1913,16 @@
      (when (y-or-n-p "Delete this comment thread? ")
        (diff-review--in-review
          (diff-review--modify-comments
-@@ -2072,25 +3115,78 @@
-               (number-sequence (+ from step)
+@@ -2073,24 +3117,77 @@
                                 (if (> step 0) (1- (length diff-review--files)) 0)
                                 step))))
-+
+
 +(defun diff-review--innermost-thread (threads)
 +  "bndos: of THREADS, in order, the innermost one over point."
 +  (seq-find (lambda (o) (and (<= (overlay-start o) (point))
 +                             (or (< (point) (overlay-end o)) (= (overlay-start o) (overlay-end o)))))
 +            (reverse threads)))
- 
++
  (defun diff-review--walk-comments (step)
 -  "Go to the thread after point when STEP is 1, before it when -1, across files."
 -  (let* ((line (line-number-at-pos nil t))
@@ -2007,17 +2006,44 @@
  (defun diff-review-next-comment ()
    "Go to the next comment thread, continuing into later files."
    (interactive)
-@@ -2144,7 +3240,8 @@
-                    (concat "   " (diff-review--key-hints
-                                   '((diff-review-next-hunk . "next hunk")
-                                     (diff-review-viewed-and-next . "viewed")
+@@ -2137,20 +3234,22 @@
+
+ (defun diff-review--file-header ()
+   "The header line of a file: its place, status, path, counts, hunk and keys."
+-  (let* ((hunk (diff-review--hunk-number))
+-         (hunks (length diff-review--hunks))
+-         (focus diff-review--focus)
+-         (keys (if diff-review-file-header-keys
+-                   (concat "   " (diff-review--key-hints
+-                                  '((diff-review-next-hunk . "next hunk")
+-                                    (diff-review-viewed-and-next . "viewed")
 -                                    (diff-review-comment . "comment")
-+                                    (diff-review-comment-in-view . "comment")
-+                                    (diff-review-toggle-view . "diff view")
-                                     (diff-review-toggle-focus . "focus")
-                                     (diff-review-overview . "overview"))))
-                  "")))
-@@ -2218,6 +3315,18 @@
+-                                    (diff-review-toggle-focus . "focus")
+-                                    (diff-review-overview . "overview"))))
+-                 "")))
+-    (let ((file (diff-review--this-file))   ; this buffer's, before entering the review
+-          (i (diff-review--this-index)))
+-      (diff-review--in-review
++  (when-let* ((review (diff-review--review-buffer))
++              (i (diff-review--this-index))
++              (file (with-current-buffer review (diff-review--file i))))
++    (let ((hunk (diff-review--hunk-number))
++          (hunks (length diff-review--hunks))
++          (focus diff-review--focus)
++          (keys (if diff-review-file-header-keys
++                    (concat "   " (diff-review--key-hints
++                                   '((diff-review-next-hunk . "next hunk")
++                                     (diff-review-viewed-and-next . "viewed")
++                                     (diff-review-comment-in-view . "comment")
++                                     (diff-review-toggle-view . "diff view")
++                                     (diff-review-toggle-focus . "focus")
++                                     (diff-review-overview . "overview"))))
++                  "")))
++      (with-current-buffer review
+         (concat
+          (propertize (format " %d/%d " (1+ i) (length diff-review--files)) 'face 'shadow)
+          (propertize (plist-get file :status)
+@@ -2218,6 +3317,18 @@
    (setq diff-review--focus (not diff-review--focus))
    (diff-review--decorate))
  
@@ -2036,7 +2062,7 @@
  (defun diff-review-toggle-inline-removed ()
    "Show or hide the removed lines, in this and later files of the review."
    (interactive)
-@@ -2258,13 +3367,19 @@
+@@ -2258,13 +3369,19 @@
    "v" #'diff-review-viewed-and-next
    "d" #'diff-review-toggle-inline-removed
    "z" #'diff-review-toggle-focus
@@ -2057,7 +2083,7 @@
    "t" #'diff-review-toggle-sidebar
    "l" #'diff-review-overview
    "q" #'diff-review-quit)
-@@ -2315,8 +3430,14 @@
+@@ -2315,8 +3432,14 @@
          (setq diff-review--hunks
                (if diff-review--deleted
                    (list (list :line 1 :count 0 :removed nil))
@@ -2073,7 +2099,7 @@
          (diff-review--decorate)
          (add-hook 'post-command-hook #'diff-review--track-threads nil t)
          (add-hook 'change-major-mode-hook #'diff-review--before-major-mode nil t)
-@@ -2327,13 +3448,1074 @@
+@@ -2327,13 +3450,1074 @@
                                                     diff-review-file-header
                                                   #'diff-review--file-header))))))
      (diff-review--undecorate)
@@ -2086,7 +2112,7 @@
      (kill-local-variable 'diff-review--saved)
 +    (diff-review--margins)   ; bndos
      (setq diff-review--review nil)))
-+
+
 +;; bndos: removed lines and threads are rows drawn at one position, so a
 +;; pixel scroll can stop among them and never move `window-start'.
 +(defun diff-review--scroll-past-rows (scroll forward args)
@@ -2182,7 +2208,7 @@
 +            ;; Removed lines after the last line.
 +            (removed-above (1+ count))))
 +        (nreverse entries)))))
- 
++
 +(defun diff-review--view-fontify (beg end)
 +  "Give the view's lines of the file between BEG and END the syntax faces the
 +file has there, the file fontified for those lines only (`jit-lock')."
