@@ -2,14 +2,16 @@
 
 ## Release suite
 
-Run `SCINDO_SESSIONS_BIN=/path/to/current/scindo-sessions tests/tasks/run-tests.sh`
-from the Doom config worktree. The command byte-compiles the module and runs
-the complete ERT suite in two batch workers, each against its own private
+Run `tests/tasks/run-tests.sh`
+from the Doom config worktree. The command tests the installer with a local HTTP server and fake service
+managers, byte-compiles the module, and runs the complete ERT suite in two batch workers, each against its own private
 loopback daemon. It uses disposable Git repositories and mock ACP, reviewer,
 and forge processes. On macOS it uses the developer-tool Git binary directly.
 The full run requires a daemon with the session-role and canvas settlement
-contracts. The runner bounds compilation and ERT separately with a total
-budget under ten minutes. Set `SELECTOR` to run a narrower ERT selection.
+contracts. The runner bounds compilation and ERT separately. Run individual batches
+with `--suite workflow` or `--suite review`. Set `SELECTOR` to narrow the
+ERT selection. Both runners default to `~/.local/bin/scindo-sessions`.
+Set `SCINDO_SESSIONS_BIN` to select a different build.
 
 The fault peer is `peer.py`. Send a prompt beginning with `fault:` to select a
 scripted turn. Startup cases use the `fault-slow` and `fault-selection` harnesses.
@@ -32,15 +34,14 @@ The fixture never invokes an agent binary.
 
 ## Separate load and soak
 
-On macOS, run `SCINDO_SESSIONS_BIN=/path/to/current/scindo-sessions tests/tasks/stress/run --duration 7200`.
+On macOS, run `tests/tasks/stress/run --duration 7200`.
 The duration is in seconds and starts after the load phase. `--updates 8`
 reduces the load for a smoke run. The default sends 100 output and canvas
 updates per session across five mock sessions per copied project. A read-only
 SQLite online backup and disposable repository clones supply the dashboard
 data. One headless Emacs reuses Doom's installed package build. Add
 `--clean-build` to rebuild from private copies of Doom and the straight
-package sources. `STRESS_SOURCE_DB`, `STRESS_DOOM_CORE`, and
-`SCINDO_SESSIONS_FIXTURES` override the input locations.
+package sources. `STRESS_SOURCE_DB` and `STRESS_DOOM_CORE` override the input locations.
 
 For unattended runs, start the runner in the background and wait for it once.
 

@@ -13,6 +13,7 @@
 (declare-function projectile-project-root "ext:projectile")
 (declare-function bndos-task-watch-mode "bndos-task-watch")
 (declare-function bndos-task-watch-project "bndos-task-watch")
+(autoload 'bndos-scindo-maybe-install "bndos-scindo-install")
 (autoload 'bndos/task-dashboard-stack-menu "bndos-task-dashboard-stack" nil t)
 (autoload 'bndos/task-dashboard-session-menu "bndos-task-dashboard-session" nil t)
 (autoload 'bndos-task-canvas-preview "bndos-task-canvas")
@@ -1402,6 +1403,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                      (when (and (derived-mode-p 'bndos-task-dashboard-mode)
                                 (= revision bndos-task--revision))
                        (cond (problem
+                              (bndos-scindo-maybe-install problem bndos-task-service-url)
                               (setq bndos-task--problem problem)
                               (bndos-task--schedule-view))
                              ((or bndos-task--project bndos-task--dashboard-view)

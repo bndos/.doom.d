@@ -1,13 +1,27 @@
 #+title: bndos tasks
 
-The dashboard, agent-shell, and diff-review use Scindo's session manager.
-A task has a Git worktree and can have a managed session. Open the same
-session in Emacs or Swivelnode when both clients use the same manager.
+The dashboard, agent-shell, and diff-review use the Scindo session manager.
+A task has a Git worktree and can have a managed session. Clients connected
+to the same manager can open the same session.
 Standalone sessions appear under *Sessions* on the dashboard.
 
 * Setup
 
-The =com.swivelnode.sessions= LaunchAgent serves =http://127.0.0.1:7358=.
+Run =M-x bndos/scindo-install= to install the Scindo session manager from this
+repository's GitHub releases. The installer supports Apple Silicon macOS
+and x86-64 or ARM64 GNU/Linux. It verifies the archive against the SHA-256
+pinned in =lisp/scindo-version.el= and installs the executable at
+=~/.local/bin/scindo-sessions=.
+
+Scindo runs as a per-user LaunchAgent on macOS or systemd user service on
+Linux and serves =http://127.0.0.1:7358=. The dashboard offers installation
+when it first fails to reach the default manager and the executable is
+missing or older than the pin. Run =M-x bndos/scindo-update= after updating
+this config to a new pin. If sessions are working or awaiting permission,
+the installer offers to wait before restarting. On macOS, replacing the
+previous LaunchAgent requires confirmation and preserves session state.
+Use =M-x bndos/scindo-status= to see the installed version, pin, and service
+state.
 Emacs reads its bearer token from =~/.scindo/sessions/token= and uses
 =curl= for HTTP and server-sent events. Agent-shell attaches with
 =~/.local/bin/scindo-sessions acp --session ID=. For a private daemon, set
@@ -167,8 +181,8 @@ The canvas follows Scindo's event stream and resumes from the last
 received event after a disconnect. Named canvases have foldable
 sections. A lone default canvas opens directly into its components.
 Press =g= to reload from the daemon. On a question, move to
-=Answer= and press =RET= to enter your response. Answers from either
-Emacs or Swivelnode appear in both clients and remove the answer button.
+=Answer= and press =RET= to enter your response. Answers from any
+connected client appear in Emacs and remove the answer button.
 When Scindo settles the canvas, running steps read "Not finished",
 progress keeps its last reported count, and withdrawn questions stay
 visible with their answer buttons removed. The top line shows when the
@@ -223,9 +237,10 @@ Scindo owns project/task records, session journals and permissions. It
 serves review documents and drafts stored under =<common git dir>/review=.
 Task-parent changes go to the daemon.
 
-Run =tests/tasks/run-tests.sh= for byte compilation and the release ERT
-suite. It starts Scindo on an ephemeral loopback port with private state,
-mock agents, and a mock forge. Run =tests/tasks/stress/run --duration 7200=
-for the separate load and soak. Set
-=SCINDO_SESSIONS_FIXTURES= to use a different checkout of the fixtures or
-=SCINDO_SESSIONS_BIN= to use a different Scindo build.
+Run =tests/tasks/run-tests.sh= for installer tests, byte compilation, and
+the release ERT suite. Installer tests use a local HTTP server and fake
+service managers. The ERT workers start disposable Scindo daemons on
+ephemeral loopback ports and use the mock agents and forge in this
+repository. Run =tests/tasks/stress/run --duration 7200= for the separate
+load and soak. Both runners use the installed binary by default. Set
+=SCINDO_SESSIONS_BIN= to select a different build.

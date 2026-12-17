@@ -8,12 +8,6 @@
   (rear-context-string . "0K Dec 31  1999 ")
   (position . 117)
   (last-modified 27293 52170 364969 656000))
-("bndo-data"
- (filename . "/mnt/bndo-data/")
- (front-context-string . "Programs\n  drwxr")
- (rear-context-string . "0K Jul 30 02:49 ")
- (position . 62)
- (last-modified 27242 62489 758418 698000))
 ("h-papers"
  (filename . "~/School/papers/")
  (front-context-string . "Vaswani et al. -")
@@ -156,36 +150,16 @@
  (front-context-string . "ring-project\n  d")
  (rear-context-string . "96 May 14 16:34 ")
  (position . 116))
-("l-ssh3201"
- (filename . "/run/media/bndo/USB/school/lab/ssh3201/")
- (front-context-string . "Exercices pour l")
- (rear-context-string . " Jan 21 13:17  ")
- (position . 140))
 ("p-projects"
  (filename . "~/Projects/")
  (front-context-string)
  (rear-context-string . " Oct  6 00:26  ")
  (position . 130))
-("u-tests"
- (filename . "/run/media/bndo/USB/tests/")
- (front-context-string)
- (rear-context-string . " Oct 17 16:54  ")
- (position . 127))
 ("h-documents"
  (filename . "~/Documents/")
  (front-context-string)
  (rear-context-string . ":17  workspace\n")
  (position . 532))
-("p-apps"
- (filename . "/run/media/bndo/USB/projects/gtk-apps/")
- (front-context-string)
- (rear-context-string . " Oct  5 12:43  ")
- (position . 137))
-("s-school"
- (filename . "/run/media/bndo/USB/school/")
- (front-context-string . "cours\n  drwxr-xr")
- (rear-context-string . " Aug 30 20:11  ")
- (position . 128))
 ("h-wallpapers"
  (filename . "~/Pictures/wallpapers/")
  (front-context-string . "leafgrey.jpg\n  -")
@@ -206,14 +180,4 @@
  (front-context-string . "TravailPersonnel")
  (rear-context-string . " Sep  1 12:38  ")
  (position . 123))
-("l-lab"
- (filename . "/run/media/bndo/USB/school/lab/")
- (front-context-string)
- (rear-context-string . "lable 108184740\n")
- (position . 83))
-("usb"
- (filename . "/media/bndo/")
- (front-context-string)
- (rear-context-string . "84 Dec 31  1969 ")
- (position . 210))
 )

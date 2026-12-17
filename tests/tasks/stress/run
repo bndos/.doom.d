@@ -7,7 +7,7 @@ config=$(cd "$here/../../.." && pwd -P)
 source_core=${STRESS_DOOM_CORE:-$HOME/.config/emacs}
 source_db=${STRESS_SOURCE_DB:-$HOME/.scindo/sessions/sessions.sqlite3}
 scindo=${SCINDO_SESSIONS_BIN:-$HOME/.local/bin/scindo-sessions}
-fixtures=${SCINDO_SESSIONS_FIXTURES:-$HOME/Projects/swivelnode-mono/swivelnode/crates/scindo-sessions/tests/fixtures}
+fixtures=$here/../fixtures
 emacs=${EMACS:-/Applications/Emacs.app/Contents/MacOS/Emacs}
 emacsclient=$(command -v emacsclient)
 timeout=$(command -v timeout || command -v gtimeout)
@@ -27,6 +27,7 @@ while (($#)); do
 done
 [[ $seconds =~ ^[1-9][0-9]*$ && $updates =~ ^[1-9][0-9]*$ ]] ||
   { echo "Duration and update count must be positive integers" >&2; exit 2; }
+[[ -x $scindo ]] || { echo "Install scindo-sessions or set SCINDO_SESSIONS_BIN" >&2; exit 1; }
 load_seconds=$((60 + updates * 2))
 runtime=$((seconds + load_seconds + 55))
 evidence=${STRESS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/emacs-stress-results.XXXXXXXX")}
@@ -69,7 +70,7 @@ root, peer, python, fixture = sys.argv[1:]
 harnesses = {
     "stress": {"protocol": "acp", "program": python, "args": [peer]},
     "reviewer": {"protocol": "codex", "program": python,
-                 "args": [fixture, "codex", "unique"]},
+                 "args": [fixture, "codex"]},
 }
 pathlib.Path(root, "harnesses.json").write_text(json.dumps(harnesses))
 PY

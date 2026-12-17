@@ -193,8 +193,8 @@ With a `context`, note in `<context>/plan.md` what was done and what is open.
 
 When the user wants the repo in a project folder (says the layout is wrong,
 asks for `.tasks`, or agrees when you mention it), `scindo-sessions task migrate` does
-the moving: `~/Projects/foo` becomes the folder and the repo moves to
-`~/Projects/foo/foo`, with its task worktrees beside it and their records,
+the moving: `~/src/foo` becomes the folder and the repo moves to
+`~/src/foo/foo`, with its task worktrees beside it and their records,
 briefs and review files following. You never move folders yourself.
 
 1. `bt migrate --repo . --dry-run`. A failure says what blocks it (an agent
