@@ -38,7 +38,7 @@ owner can reconnect and get a fresh snapshot."
                  (funcall receive dashboard))
                 (t (setq invalid t)
                    (delete-process stream)))))
-           disconnected t t))))
+           disconnected t))))
 
 (defun bndos-task-dashboard-data-plist (value)
   "Convert a row VALUE to the task module's JSON plist representation."

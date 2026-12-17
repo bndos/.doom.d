@@ -301,7 +301,13 @@
                               (hash-table-p bndos-task--view-source))))
                      10))
             (with-current-buffer dash
-              (delete-process bndos-task-watch--project-stream)
+              (let ((stream bndos-task-watch--project-stream))
+                ;; A recent keepalive keeps an unchanged dashboard connected.
+                (bndos-task-api--expire-stream stream)
+                (should (process-live-p stream))
+                (process-put stream 'scindo-last-read
+                             (- (float-time) bndos-task-api--stream-timeout 1))
+                (bndos-task-api--expire-stream stream))
               (should (equal bndos-task--problem "Reconnecting to Scindo…")))
             (should (bndos-proc-wait
                      (lambda ()

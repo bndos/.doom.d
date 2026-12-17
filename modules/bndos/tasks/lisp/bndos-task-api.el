@@ -172,23 +172,37 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
         (when (< start (length chunk))
           (push (if (zerop start) chunk (substring chunk start)) line-parts))))))
 
-(defun bndos-task-api-follow (path receive disconnected &optional native sparse)
+(defconst bndos-task-api--stream-timeout 25
+  "Seconds to wait for the manager's 15-second SSE keepalive.")
+
+(defun bndos-task-api--expire-stream (process)
+  (when (and (process-live-p process)
+             (> (- (float-time) (process-get process 'scindo-last-read))
+                bndos-task-api--stream-timeout))
+    (delete-process process)))
+
+(defun bndos-task-api-follow (path receive disconnected &optional native)
   "Connect to the SSE resource PATH and pass each JSON event to RECEIVE.
 DISCONNECTED runs when the stream closes.  The caller owns reconnection.
-With NATIVE, keep JSON objects, arrays, and booleans distinct.
-SPARSE allows an idle stream to send only SSE keepalives."
+With NATIVE, keep JSON objects, arrays, and booleans distinct."
   (let ((args (bndos-task-api--args "GET" path))
         (input (bndos-task-api--input nil '("Accept: text/event-stream")))
         (default-directory temporary-file-directory)
-        process)
+        (filter (bndos-task-api--event-filter receive native))
+        process expiry)
     (setq process
           (make-process
-           :name "scindo-events" :command (append (list "curl") args '("--no-buffer" "--fail")
-                                                 (unless sparse '("--speed-limit" "1" "--speed-time" "45")))
+           :name "scindo-events" :command (append (list "curl") args '("--no-buffer" "--fail"))
            :connection-type 'pipe :coding 'utf-8-unix :noquery t :stderr nil
-           :filter (bndos-task-api--event-filter receive native)
+           :filter (lambda (proc chunk)
+                     (process-put proc 'scindo-last-read (float-time))
+                     (funcall filter proc chunk))
            :sentinel (lambda (proc _)
-                       (unless (process-live-p proc) (funcall disconnected proc)))))
+                       (unless (process-live-p proc)
+                         (when expiry (cancel-timer expiry))
+                         (funcall disconnected proc)))))
+    (process-put process 'scindo-last-read (float-time))
+    (setq expiry (run-at-time 5 5 #'bndos-task-api--expire-stream process))
     (process-send-string process input)
     (process-send-eof process)
     process))
