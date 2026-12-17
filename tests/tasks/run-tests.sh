@@ -11,6 +11,7 @@ python=$(command -v python3)
 ps=$(command -v ps)
 
 if (($# == 0)); then
+  "$timeout" -k 5 20 "$python" "$here/stress/test_seed.py"
   logs=$(mktemp -d)
   workers=()
   finish_release() {
