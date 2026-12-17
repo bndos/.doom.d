@@ -12,30 +12,18 @@
 (defvar-local bndos-markdown-style-overlays nil)
 (defvar-local bndos-markdown-html-overlays nil)
 
-(after! shr
-  (set-face-attribute 'shr-h1 nil :height 2.05 :weight 'bold)
-  (set-face-attribute 'shr-h2 nil :height 1.7 :weight 'bold)
-  (set-face-attribute 'shr-h3 nil :height 1.4 :weight 'bold))
+;; Keep Doom's Markdown package for its browser preview and for consumers
+;; such as diff-review.  Remap its file associations, including README.md.
+(setf (alist-get 'markdown-mode major-mode-remap-alist) #'bndos-markdown-mode
+      (alist-get 'gfm-mode major-mode-remap-alist) #'bndos-markdown-mode)
 
-
-;;; xwidget preview
-
-(use-package! markdown-xwidget
-  :commands markdown-xwidget-preview-mode
+(use-package! markdown-ts-appear
+  :hook (markdown-ts-mode . markdown-ts-appear-mode)
   :init
-  (map! :after markdown-mode
-        :map markdown-mode-command-map
-        "x" #'markdown-xwidget-preview-mode)
-  :config
-  (setq markdown-xwidget-command (or (executable-find "pandoc") markdown-command)
-        markdown-xwidget-github-theme "dark"
-        markdown-xwidget-mermaid-theme "dark"
-        markdown-xwidget-code-block-theme "github-dark")
-  (advice-add #'markdown-xwidget-header-html :around #'bndos-markdown-xwidget-mermaid-a))
+  (setq markdown-ts-inline-images t
+        markdown-ts-appear-enable-math-preview t))
 
-(map! :after xwidget
-      :map xwidget-webkit-mode-map
-      "C-s" #'bndos/xwidget-search-forward
-      "C-r" #'bndos/xwidget-search-backward
-      :nm "n" #'bndos/xwidget-search-next
-      :nm "N" #'bndos/xwidget-search-previous)
+(map! :after markdown-ts-mode
+      :map markdown-ts-mode-map
+      :localleader
+      "p" #'markdown-preview)
