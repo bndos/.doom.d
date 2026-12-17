@@ -409,6 +409,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defvar-local bndos-task--tree-keys nil)
 (defvar-local bndos-task--tree-request nil)
 (defvar-local bndos-task--view-sessions nil)
+(defvar bndos-task--global-children nil "Linked sessions from the all-projects feed.")
+(defvar bndos-task--children-by-parent nil "Child rows for the current render.")
 (defvar-local bndos-task--dashboard-view nil "Non-active session view, or nil.")
 (defvar-local bndos-task--earlier-pages nil)
 (defvar-local bndos-task--task-details nil)
@@ -593,11 +595,13 @@ opens unseen for it.  In a pr-review buffer, its own tree."
           (plist-get session :state_reason))))
 
 (defun bndos-task--row-fields (session &optional row)
-  (cons (or (plist-get session :title) (bndos-task-get row :record :scindo :title)
-            (plist-get session :id))
-        (bndos-task--session-display
-         session (bndos-task-get row :record :scindo)
-         (when (plist-get row :missing) (plist-get row :branch-state)))))
+  (let ((title (or (plist-get session :title) (bndos-task-get row :record :scindo :title)
+                   (plist-get session :id)))
+        (model (plist-get session :model)))
+    (cons (if (and title model) (concat title " · " model) title)
+          (bndos-task--session-display
+           session (bndos-task-get row :record :scindo)
+           (when (plist-get row :missing) (plist-get row :branch-state))))))
 
 (defun bndos-task--row-text (widths lead fields)
   (pcase-let* ((`(,_branch ,title ,harness ,state) widths)
@@ -656,24 +660,45 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                                      (vui-text (bndos-task-view-line value)) (vui-newline))))))))
     (when bndos-task--next-rendered-rows
       (puthash key entry bndos-task--next-rendered-rows))
-    (cdr entry)))
+    (vui-fragment
+     (cdr entry)
+     (unless earlier
+       (bndos-task--view-children session-id widths (concat continuation "   ") 2 key)))))
 
-(defun bndos-task--view-session (session widths)
+(defun bndos-task--view-children (parent widths indent depth task)
+  (when parent
+    (let ((children (copy-sequence (cdr (assoc parent bndos-task--children-by-parent)))))
+      (cl-loop while children
+               for child = (pop children)
+               collect
+               (bndos-task--view-session child widths
+                                         (concat indent (if children "├─ " "└─ "))
+                                         depth task
+                                         (concat indent (if children "│  " "   ")))))))
+
+(defun bndos-task--view-session (session widths &optional prefix depth task child-indent)
   (let* ((id (plist-get session :id))
          (cwd (plist-get session :cwd))
+         (role (if (equal (bndos-task-get session :origin :kind) "fork")
+                   "fork" (plist-get session :role)))
+         (fields (bndos-task--row-fields session))
          (lead (propertize
                 (bndos-task--pad-cell
-                 (if bndos-task--dashboard-view
-                     (concat "    " (file-name-nondirectory (directory-file-name cwd)))
-                   "    Standalone")
+                 (cond (bndos-task--dashboard-view
+                        (concat "    " (file-name-nondirectory (directory-file-name cwd))))
+                       (role (concat (or prefix "    ") (capitalize role)))
+                       (t "    Standalone"))
                  (car widths))
                 'face 'shadow)))
     (vui-fragment
-     (bndos-task--section-heading 2 'bndos-session id nil
-                                  (bndos-task--row-text widths lead (bndos-task--row-fields session)) nil
+     (bndos-task--section-heading (or depth 2) 'bndos-session id nil
+                                  (bndos-task--row-text widths lead fields) nil
                                   'bndos-task-session (list :id id :cwd cwd)
+                                  'bndos-task-review-parent task
                                   'bndos-task-session-id id :help-echo cwd)
-     (vui-newline))))
+     (vui-newline)
+     (unless bndos-task--dashboard-view
+       (bndos-task--view-children id widths (or child-indent "       ") (or depth 2) task)))))
 
 (defun bndos-task--branch-less-p (a b)
   (if bndos-task--reverse-sort (string< b a) (string< a b)))
@@ -886,6 +911,32 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                      (sort (mapcar (lambda (group)
                                      (file-name-as-directory (bndos-task-get group :project :repo)))
                                    bndos-task--view-snapshot) #'string<)))
+         (rows (if repo (cdr (assoc repo groups)) bndos-task--rows))
+         (live (seq-remove (lambda (row) (plist-get row :earlier)) rows))
+         (session-ids (mapcar (lambda (row) (bndos-task-get row :record :scindo :session_id)) live))
+         (bndos-task--children-by-parent
+          (seq-group-by
+           (lambda (session) (plist-get session :parent_session_id))
+           (seq-uniq (append (seq-filter (lambda (session) (plist-get session :parent_session_id))
+                                         bndos-task--view-sessions)
+                             bndos-task--global-children)
+                     (lambda (a b) (equal (plist-get a :id) (plist-get b :id))))))
+         (visible-ids (make-hash-table :test #'equal))
+         (roots
+          (progn
+            (dolist (id (append session-ids (mapcar (lambda (session) (plist-get session :id))
+                                                    bndos-task--visible-sessions)))
+              (when id (puthash id t visible-ids)))
+            (cl-labels ((visit (id)
+                          (dolist (child (cdr (assoc id bndos-task--children-by-parent)))
+                            (let ((child-id (plist-get child :id)))
+                              (unless (gethash child-id visible-ids)
+                                (puthash child-id t visible-ids)
+                                (visit child-id))))))
+              (maphash (lambda (id _) (visit id)) (copy-hash-table visible-ids)))
+            (seq-remove (lambda (session)
+                          (gethash (plist-get session :parent_session_id) visible-ids))
+                        bndos-task--visible-sessions)))
          ;; Prefer the most specific checkout when registered projects are nested.
          (by-specificity (sort (copy-sequence projects)
                                (lambda (a b) (> (length a) (length b)))))
@@ -893,11 +944,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                     (lambda (session)
                       (seq-find (lambda (project) (bndos-task--session-in-project-p session project))
                                 by-specificity))
-                    bndos-task--visible-sessions))
+                    roots))
          (standalone (cdr (assoc nil sessions)))
-         (rows (if repo (cdr (assoc repo groups)) bndos-task--rows))
-         (live (seq-remove (lambda (row) (plist-get row :earlier)) rows))
-         (session-ids (mapcar (lambda (row) (bndos-task-get row :record :scindo :session_id)) live))
          (attention
           (append (cl-loop for row in live
                            for session = (bndos-task-get row :record :scindo :session)
@@ -1301,8 +1349,16 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 
 (defun bndos-task--show-sessions ()
   (if (hash-table-p bndos-task--snapshot)
-      (run-hook-with-args 'bndos-task-dashboard-snapshot-hook nil
-                          (bndos-task-dashboard-data-sessions bndos-task--snapshot))
+      (let* ((sessions (bndos-task-dashboard-data-sessions bndos-task--snapshot))
+             (children (seq-filter (lambda (session) (plist-get session :parent_session_id)) sessions)))
+        (unless (equal children bndos-task--global-children)
+          (setq bndos-task--global-children children)
+          (bndos-task-review-follow-linked children)
+          ;; Scoped feeds can omit children whose cwd is a sibling worktree.
+          (dolist (buffer (bndos-task--dashboard-buffers))
+            (with-current-buffer buffer
+              (when bndos-task--project (bndos-task--schedule-view)))))
+        (run-hook-with-args 'bndos-task-dashboard-snapshot-hook nil sessions))
     (run-hook-with-args 'bndos-task-dashboard-snapshot-hook bndos-task--snapshot bndos-task--sessions)
     (dolist (buffer (bndos-task--dashboard-buffers))
       (with-current-buffer buffer (bndos-task--schedule-view)))))
@@ -1450,7 +1506,10 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (let ((section (magit-current-section)))
       (if (and section (eq (oref section type) 'bndos-project))
           (bndos-task--open-dashboard (oref section value))
-        (bndos-task-review-open (bndos-task--key-at-point) :workspace t)))))
+        (if-let* ((key (or (get-text-property (line-beginning-position) 'bndos-task-review-parent)
+                           (bndos-task--key-at-point-or-nil))))
+            (bndos-task-review-open key :workspace t)
+          (bndos/task-dashboard-agent))))))
 
 (defun bndos/task-dashboard-workspace ()
   "Switch to the task's workspace without opening the review."
@@ -1464,7 +1523,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   (or (when-let* ((row (get-text-property (line-beginning-position) 'bndos-task-session)))
         (or (seq-find (lambda (session) (equal (plist-get session :id) (plist-get row :id)))
                       (if (hash-table-p bndos-task--view-source)
-                          bndos-task--view-sessions bndos-task--sessions))
+                          (append bndos-task--view-sessions bndos-task--global-children)
+                        bndos-task--sessions))
             row))
       (when-let* ((key (bndos-task--key-at-point-or-nil)))
         (plist-get (bndos-task-store-peek key) :session))))

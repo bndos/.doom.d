@@ -38,10 +38,10 @@
       (insert "\n"))
     (goto-char (point-min))))
 
-(defun bndos-task-preview-open (name title render &optional apply)
+(defun bndos-task-preview-open (name title render &optional apply mode)
   (let ((buffer (generate-new-buffer name)))
     (with-current-buffer buffer
-      (bndos-task-preview-mode)
+      (funcall (or mode #'bndos-task-preview-mode))
       (bndos-task-preview-render title render apply))
     (pop-to-buffer buffer)
     buffer))
