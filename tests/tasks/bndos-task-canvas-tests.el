@@ -63,7 +63,7 @@
                 (should (eq timer bndos-task-canvas--preview-timer))
                 (visit "c")
                 (should-not (eq timer bndos-task-canvas--preview-timer)))
-              (let ((bndos-task--command-running t))
+              (cl-letf (((symbol-function 'bndos-task--input-busy-p) (lambda () t)))
                 (tick))
               (should (equal shown '("a")))
               (tick)

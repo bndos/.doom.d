@@ -316,6 +316,28 @@
         (bndos-task-watch-mode -1)
         (when (buffer-live-p dash) (kill-buffer dash))))))
 
+(ert-deftest bndos-scindo-dashboard-updates-after-a-command-quits ()
+  (bndos-test-with-repo repo
+    (let ((default-directory repo)
+          dash)
+      (unwind-protect
+          (save-window-excursion
+            (setq dash (bndos/task-dashboard))
+            (should (bndos-proc-wait
+                     (lambda () (with-current-buffer dash (hash-table-p bndos-task--view-source)))
+                     10))
+            (condition-case nil
+                (execute-kbd-macro (kbd "C-g"))
+              (quit nil))
+            (let ((task (bndos-test-scindo-start repo "after-quit")))
+              (should (bndos-proc-wait
+                       (lambda ()
+                         (with-current-buffer dash
+                           (bndos-task--heading-position (plist-get task :id))))
+                       10))))
+        (bndos-task-watch-mode -1)
+        (when (buffer-live-p dash) (kill-buffer dash))))))
+
 (ert-deftest bndos-scindo-dashboard-indicates-feed-loss-and-recovery ()
   (bndos-test-with-repo repo
     (let ((default-directory repo)
