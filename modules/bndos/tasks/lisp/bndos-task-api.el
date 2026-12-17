@@ -71,6 +71,12 @@
 
 (define-error 'bndos-task-api-children-running "Child sessions are running" 'user-error)
 
+(defconst bndos-task-api--sync-timeout 2
+  "Maximum seconds curl may block a command waiting for Scindo.")
+
+(defconst bndos-task-api--async-timeout 45
+  "Maximum seconds for a Scindo request running in the background.")
+
 (defun bndos-task-api--decode (raw status &optional native)
   (unless (and (equal status 0) (string-match "\n\\([0-9][0-9][0-9]\\)\\'" raw))
     (user-error "Scindo request failed to reach the manager (curl %s)" status))
@@ -100,7 +106,10 @@
   "Request JSON at PATH using METHOD and BODY.
 With CALLBACK, call it asynchronously with (VALUE ERROR)."
   (let ((args (append (bndos-task-api--args method path)
-                      '("--max-time" "45" "--write-out" "\n%{http_code}")))
+                      (list "--max-time"
+                            (number-to-string (if callback bndos-task-api--async-timeout
+                                                bndos-task-api--sync-timeout))
+                            "--write-out" "\n%{http_code}")))
         (input (condition-case nil
                    (bndos-task-api--input body headers)
                  (file-error
@@ -129,6 +138,11 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
                (coding-system-for-read 'utf-8-unix)
                (status (apply #'call-process-region (point-min) (point-max)
                               "curl" t '(t nil) nil args)))
+          (when (equal status 28)
+            (user-error "%s"
+                        (if (equal method "GET")
+                            "Session manager timed out. Try again when it responds."
+                          "Session manager timed out. Refresh to check whether the action completed.")))
           (bndos-task-api--decode (buffer-string) status native))))))
 
 (defun bndos-task-api-project (action repo &rest fields)

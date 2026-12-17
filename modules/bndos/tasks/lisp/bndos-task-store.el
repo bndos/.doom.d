@@ -47,10 +47,11 @@
                   nil t)))
     (list :revision (gethash "revision" result) :document (gethash "document" result))))
 
-(defun bndos-task-store-run (key operation)
-  (let ((row (bndos-task-store-row key)))
+(defun bndos-task-store-run (key operation &optional callback)
+  (let ((row (bndos-task-store-peek key)))
     (bndos-task-api-request "POST" "/v1/projects/review-runs"
-                            (list :repo (plist-get row :repo) :target key :operation operation))))
+                            (list :repo (plist-get row :repo) :target key :operation operation)
+                            :callback callback)))
 
 (defun bndos-task-store-common-dir (directory)
   (with-temp-buffer

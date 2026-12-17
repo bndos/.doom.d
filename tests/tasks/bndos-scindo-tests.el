@@ -18,6 +18,27 @@
 (defun bndos-test-scindo-status (id)
   (bndos-task-api-request "GET" (concat "/v1/sessions/" id)))
 
+(defun bndos-test-scindo-register (repo)
+  (pcase-let ((`(,project ,problem)
+               (bndos-test-await (lambda (callback) (bndos/task-add-project repo callback)))))
+    (should-not problem)
+    (should (equal (plist-get project :repo) (directory-file-name repo)))))
+
+(ert-deftest bndos-scindo-synchronous-actions-time-out-on-a-stalled-manager ()
+  ;; The kernel accepts connections, but this server sends no HTTP response.
+  (let* ((server (make-network-process :name "scindo-stalled-fixture"
+                                      :server t :host "127.0.0.1" :service t :noquery t))
+         (bndos-task-service-url (format "http://127.0.0.1:%s" (process-contact server :service)))
+         (started (float-time)))
+    (unwind-protect
+        (let ((err (should-error (bndos-task-api-request "POST" "/v1/projects/operations"
+                                                         '(:action "register"))
+                                 :type 'user-error)))
+          (should (< (- (float-time) started) (+ bndos-task-api--sync-timeout 1)))
+          (should (string-match-p "Refresh to check whether the action completed"
+                                  (error-message-string err))))
+      (delete-process server))))
+
 (defun bndos-test-scindo-forge (repo branch state &optional base)
   (with-temp-file (getenv "SCINDO_TEST_FORGE")
     (insert (json-serialize (list :head (bndos-test-git repo "rev-parse" "HEAD")
@@ -57,7 +78,7 @@
   (should-not (executable-find "bndos-task"))
   (should-not (executable-find "hydra-acp"))
   (bndos-test-with-repo repo
-    (bndos/task-add-project repo)
+    (bndos-test-scindo-register repo)
     (bndos-task-api-project
      "register" repo :defaults '(:mcp_servers (:docs (:transport "http" :url "https://fixture.example/mcp"))))
     (let* ((task (bndos-test-scindo-start repo "feature" "Écho \"quoted\" \\ path\nsecond line"))
@@ -124,7 +145,7 @@
 
 (ert-deftest bndos-scindo-adopt-and-stack ()
   (bndos-test-with-repo repo
-    (bndos/task-add-project repo)
+    (bndos-test-scindo-register repo)
     (let* ((layer (bndos-test-scindo-start repo "layer"))
            (worktree (bndos-test-worktree repo "top" "layer"))
            (key (bndos-task-ensure-record (bndos-task--common-dir-sync repo) worktree "top"))

@@ -44,8 +44,10 @@
   (mapcar (lambda (project) (file-name-as-directory (plist-get project :repo)))
           (bndos-task-api-request "GET" "/v1/projects")))
 
-(defun bndos-task-remember-project (dir)
-  (bndos-task-api-project "register" (expand-file-name dir)))
+(defun bndos-task-remember-project (directory callback)
+  (bndos-task-api-request "POST" "/v1/projects/operations"
+                          (list :action "register" :repo (expand-file-name directory))
+                          :callback callback))
 
 (defun bndos-task--current-repo ()
   "Return the dashboard's project or the main checkout at this location."
@@ -258,12 +260,18 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (bndos-task-agent-open (bndos-task--key-here))))
 
 ;;;###autoload
-(defun bndos/task-add-project (directory)
-  "Register the repository at DIRECTORY with Scindo."
+(defun bndos/task-add-project (directory &optional callback)
+  "Register DIRECTORY with Scindo. Call CALLBACK with the project or an error."
   (interactive (list (read-directory-name "Repository: ")))
-  (let ((project (bndos-task-remember-project directory)))
-    (message "Added %s" (abbreviate-file-name (plist-get project :repo)))
-    (bndos-task--refresh-dashboard-buffers (plist-get project :repo))))
+  (bndos-task-remember-project
+   directory
+   (lambda (project problem)
+     (if problem
+         (message "%s" problem)
+       (let ((repo (plist-get project :repo)))
+         (message "Added %s" (abbreviate-file-name repo))
+         (bndos-task--refresh-dashboard-buffers repo)))
+     (when callback (funcall callback project problem)))))
 
 (defun bndos-task--key-here ()
   "The task at point in the dashboard, else of the worktree containing `default-directory'."
@@ -1468,10 +1476,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 
 (defun bndos-task--register-dashboard-project (directory buffer)
   "Register DIRECTORY without blocking input in dashboard BUFFER."
-  (bndos-task-api-request
-   "POST" "/v1/projects/operations"
-   (list :action "register" :repo (expand-file-name directory))
-   :callback
+  (bndos-task-remember-project
+   directory
    (lambda (_project problem)
      (when (buffer-live-p buffer)
        (with-current-buffer buffer
