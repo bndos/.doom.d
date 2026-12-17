@@ -5,6 +5,7 @@ import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -16,7 +17,11 @@ LISP = Path(__file__).resolve().parents[2] / "modules/bndos/tasks/lisp"
 VERSION = "9.8.7"
 MAC_TARGET = "aarch64-apple-darwin"
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
-LEGACY = "com.swivelnode.sessions"
+LEGACY = re.search(
+    r'^\(defconst bndos-scindo--legacy-label "([^"]+)"\)$',
+    (LISP / "bndos-scindo-install.el").read_text(),
+    re.MULTILINE,
+).group(1)
 
 FAKE_BINARY = """#!/bin/sh
 if [ "$1" = "--version" ]; then

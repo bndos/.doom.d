@@ -10,7 +10,7 @@ dart = { command = "dart", args = ["language-server", "--client-id=emacs.lsp-pro
 clangd = { command = "clangd" }
 mlir-lsp = { command = "mlir-lsp-server" }
 solargraph = { command = "solargraph", args = ["stdio"] }
-metal-analyzer = { command = "/Users/brando/.local/bin/metal-analyzer" }
+metal-analyzer = { command = "metal-analyzer" }
 
 [language-server.css-ls]
 command = "vscode-css-language-server"
