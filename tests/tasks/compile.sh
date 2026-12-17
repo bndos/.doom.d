@@ -15,7 +15,8 @@ files=(
   "$doom"/modules/bndos/git/lisp/diff-review/*.el
   "$doom"/modules/bndos/tasks/lisp/*.el
 )
-"${EMACS:-$HOME/.local/bin/emacs}" -Q --batch -l "$here/load-path.el" --eval "
+"${EMACS:-$HOME/.local/bin/emacs}" -Q --batch --eval '(setq native-comp-jit-compilation nil)' \
+  -l "$here/load-path.el" --eval "
 (let ((failed nil))
   (setq byte-compile-dest-file-function
         (lambda (f) (expand-file-name (concat (file-name-base f) \".elc\") \"$out\")))

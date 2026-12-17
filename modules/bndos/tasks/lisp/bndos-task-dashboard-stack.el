@@ -231,27 +231,33 @@
 
 (defun bndos-task-stack-preview (repo operation)
   "Display Scindo's plan for OPERATION in REPO and offer to apply it."
-  (condition-case err
-      (let ((plan (plist-get (bndos-task-stack--request repo operation) :plan)))
-        (bndos-task-preview-open
-         "*Stack preview*" (bndos-task-stack--title plan)
-         (lambda ()
-           (bndos-task-stack--render-moves repo plan)
-           (if (equal (plist-get operation :action) "undo")
-               (insert "Restore the branches from their backups.\n\n")
-             (insert "Backups are kept on apply. Undo with u from the completed operation.\n\n"))
-           (bndos-task-stack--render-commands repo (plist-get plan :commands)))
-         (lambda (buffer) (bndos-task-stack--submit buffer repo operation))
-         #'bndos-task-stack-mode))
-    (user-error
-     (bndos-task-preview-open
-      "*Stack preview*" "Stack change blocked"
-      (lambda ()
-        (insert (propertize (bndos-task-stack--warning
-                             repo (string-remove-prefix "Scindo HTTP 400: " (error-message-string err)))
-                            'face 'warning)
-                "\n"))
-      nil #'bndos-task-stack-mode))))
+  (let ((buffer (bndos-task-preview-open
+                 "*Stack preview*" "Waiting for Scindo"
+                 (lambda () (insert "Loading the stack plan…\n")) nil #'bndos-task-stack-mode)))
+    (bndos-task-stack--request
+     repo operation nil
+     (lambda (result problem)
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (if problem
+               (bndos-task-preview-render
+                "Stack change blocked"
+                (lambda ()
+                  (insert (propertize (bndos-task-stack--warning
+                                       repo (string-remove-prefix "Scindo HTTP 400: " problem))
+                                      'face 'warning)
+                          "\n")))
+             (let ((plan (plist-get result :plan)))
+               (bndos-task-preview-render
+                (bndos-task-stack--title plan)
+                (lambda ()
+                  (bndos-task-stack--render-moves repo plan)
+                  (if (equal (plist-get operation :action) "undo")
+                      (insert "Restore the branches from their backups.\n\n")
+                    (insert "Backups are kept on apply. Undo with u from the completed operation.\n\n"))
+                  (bndos-task-stack--render-commands repo (plist-get plan :commands)))
+                (lambda (preview) (bndos-task-stack--submit preview repo operation)))))))))
+    buffer))
 
 (defun bndos-task-stack--repo ()
   (or (bndos-task--current-repo)

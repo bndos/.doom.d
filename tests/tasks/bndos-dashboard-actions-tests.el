@@ -147,9 +147,9 @@
                 (unwind-protect
                     (progn
                       (setq blocked (bndos-task-stack-preview repo operation))
+                      (should (bndos-test-actions-text blocked "uncommitted changes"))
                       (with-current-buffer blocked
                         (should-not bndos-task-preview--apply)
-                        (should (string-match-p "uncommitted changes" (buffer-string)))
                         (should-not (string-match-p (regexp-quote repo) (buffer-string)))))
                   (delete-file dirty)))
               (setq dash (bndos-task--open-dashboard repo))
@@ -198,6 +198,11 @@
         (unwind-protect
             (save-window-excursion
               (setq preview (bndos-task-stack-preview repo (list :action "retarget" :target id :parent "upstream")))
+              ;; The command returns before curl can deliver the plan.
+              (with-current-buffer preview
+                (should-not bndos-task-preview--apply)
+                (should (string-match-p "Waiting for Scindo" (buffer-string))))
+              (should (bndos-test-actions-text preview "Move conflict from main onto upstream"))
               (bndos-test-actions-apply preview)
               (should (bndos-test-actions-text preview "Conflict in conflict"))
               (with-current-buffer preview

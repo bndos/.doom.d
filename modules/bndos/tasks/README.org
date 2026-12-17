@@ -13,6 +13,11 @@ Emacs reads its bearer token from =~/.scindo/sessions/token= and uses
 =~/.local/bin/scindo-sessions acp --session ID=. For a private daemon, set
 =SCINDO_SESSIONS_URL= and =SCINDO_SESSIONS_DIR= before starting Emacs.
 
+If the dashboard reports an outdated session manager, replace
+=scindo-sessions= through its existing installation and restart the same
+service. Press =g r= to recheck compatibility. The session menu dims
+model, helper, reviewer, and fork actions while the manager is outdated.
+
 * Use
 
 | Key         | Command                    | Action                            |
@@ -164,6 +169,10 @@ sections. A lone default canvas opens directly into its components.
 Press =g= to reload from the daemon. On a question, move to
 =Answer= and press =RET= to enter your response. Answers from either
 Emacs or Swivelnode appear in both clients and remove the answer button.
+When Scindo settles the canvas, running steps read "Not finished",
+progress keeps its last reported count, and withdrawn questions stay
+visible with their answer buttons removed. The top line shows when the
+canvas last changed in local time.
 
 Managed agents publish to the daemon through =scindo-sessions canvas=
 or the daemon's =scindo_canvas= MCP server. Emacs uses Agent UI for
@@ -214,8 +223,9 @@ Scindo owns project/task records, session journals and permissions. It
 serves review documents and drafts stored under =<common git dir>/review=.
 Task-parent changes go to the daemon.
 
-Run =tests/tasks/run-tests.sh= for byte compilation and =emacs -Q --batch=
-tests. The runner starts Scindo on an ephemeral loopback port with private
-state and uses the Swivelnode ACP and forge fixtures. Set
+Run =tests/tasks/run-tests.sh= for byte compilation and the release ERT
+suite. It starts Scindo on an ephemeral loopback port with private state,
+mock agents, and a mock forge. Run =tests/tasks/stress/run --duration 7200=
+for the separate load and soak. Set
 =SCINDO_SESSIONS_FIXTURES= to use a different checkout of the fixtures or
 =SCINDO_SESSIONS_BIN= to use a different Scindo build.

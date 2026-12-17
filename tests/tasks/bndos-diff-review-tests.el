@@ -3,6 +3,18 @@
 (require 'test-helper)
 (require 'bndos-review-tests)
 
+(ert-deftest bndos-diff-review-headers-handle-stale-review-buffers ()
+  (let ((review (generate-new-buffer " *closed header fixture*")))
+    (unwind-protect
+        (with-temp-buffer
+          (setq-local diff-review--review review
+                      diff-review--file-path "gone.txt")
+          (should-not (diff-review--file-header))
+          (kill-buffer review)
+          (should-not (diff-review-sidebar--header))
+          (should-not (diff-review--file-header)))
+      (when (buffer-live-p review) (kill-buffer review)))))
+
 (defun bndos-test-margin-marks (string)
   "The left-margin texts STRING displays, in order."
   (let ((i 0) marks)

@@ -44,8 +44,10 @@
   (mapcar (lambda (project) (file-name-as-directory (plist-get project :repo)))
           (bndos-task-api-request "GET" "/v1/projects")))
 
-(defun bndos-task-remember-project (dir)
-  (bndos-task-api-project "register" (expand-file-name dir)))
+(defun bndos-task-remember-project (directory callback)
+  (bndos-task-api-request "POST" "/v1/projects/operations"
+                          (list :action "register" :repo (expand-file-name directory))
+                          :callback callback))
 
 (defun bndos-task--current-repo ()
   "Return the dashboard's project or the main checkout at this location."
@@ -258,12 +260,18 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (bndos-task-agent-open (bndos-task--key-here))))
 
 ;;;###autoload
-(defun bndos/task-add-project (directory)
-  "Register the repository at DIRECTORY with Scindo."
+(defun bndos/task-add-project (directory &optional callback)
+  "Register DIRECTORY with Scindo. Call CALLBACK with the project or an error."
   (interactive (list (read-directory-name "Repository: ")))
-  (let ((project (bndos-task-remember-project directory)))
-    (message "Added %s" (abbreviate-file-name (plist-get project :repo)))
-    (bndos-task--refresh-dashboard-buffers (plist-get project :repo))))
+  (bndos-task-remember-project
+   directory
+   (lambda (project problem)
+     (if problem
+         (message "%s" problem)
+       (let ((repo (plist-get project :repo)))
+         (message "Added %s" (abbreviate-file-name repo))
+         (bndos-task--refresh-dashboard-buffers repo)))
+     (when callback (funcall callback project problem)))))
 
 (defun bndos-task--key-here ()
   "The task at point in the dashboard, else of the worktree containing `default-directory'."
@@ -869,13 +877,18 @@ opens unseen for it.  In a pr-review buffer, its own tree."
           (when section (goto-char (oref section start))))))
     (point)))
 
-(defun bndos-task--column-widths (width)
-  (let ((branch (min 32 (max 14 (/ width 4))))
-        (harness (if (< width 88) 10 14)))
-    (list branch (min 46 (max 10 (- width branch harness 30))) harness 12)))
+(defun bndos-task--column-widths (width &optional sessions-only)
+  (let* ((harness (min 14 (max 7 (- width 73))))
+         (state 10)
+         ;; Activity takes eight columns and the four gaps take eight more.
+         ;; Reserve the Session heading before allocating space to branches.
+         (subject-width (max 21 (- width harness state 16)))
+         (branch-limit (if sessions-only (max 14 (/ width 4)) 32))
+         (branch (min 32 branch-limit (- subject-width 7))))
+    (list branch (min 46 (- subject-width branch)) harness state)))
 
 (defun bndos-task--history-parts (width)
-  (let ((widths (bndos-task--column-widths width))
+  (let ((widths (bndos-task--column-widths width t))
         (sessions (sort (copy-sequence bndos-task--view-sessions)
                         (lambda (a b)
                           (string> (plist-get a :updated_at) (plist-get b :updated_at))))))
@@ -978,15 +991,17 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                             (bndos-task--view-project project (cdr (assoc project groups))
                                                      (cdr (assoc project sessions)) widths)))
      (when standalone
-       (let ((folded (bndos-task--folded-p 'bndos-sessions nil nil nil)))
+       (let ((folded (bndos-task--folded-p 'bndos-sessions nil nil nil))
+             (session-widths (bndos-task--column-widths width t)))
          (list (cons 'standalone
                      (vui-fragment
                       (bndos-task--section-heading 1 'bndos-sessions nil folded "  Standalone sessions"
                                                   'bndos-task-view-heading)
                       (vui-newline)
                       (unless folded
-                        (vui-fragment (bndos-task--view-column-headings widths)
-                                      (mapcar (lambda (session) (bndos-task--view-session session widths))
+                        (vui-fragment (bndos-task--view-column-headings session-widths)
+                                      (mapcar (lambda (session)
+                                                (bndos-task--view-session session session-widths))
                                               standalone))))))))
      (unless (or rows bndos-task--visible-sessions
                  (seq-some (lambda (project)
@@ -1165,6 +1180,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defun bndos-task--print (&optional interruptible)
   "Render changed visible content while preserving folds and window positions."
   (let* ((width (bndos-task--current-view-width))
+         (problem (if (bndos-task-api-outdated-p) bndos-task-api-outdated-message
+                    bndos-task--problem))
          (bndos-task--view-date (format-time-string "%F"))
          (bndos-task--next-rendered-rows (make-hash-table :test #'equal))
          ;; Planning can be interrupted by incoming input. Once a plan is
@@ -1175,11 +1192,11 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (when (and (consp parts) (not (and interruptible (input-pending-p))))
       (setq bndos-task--rendered-rows bndos-task--next-rendered-rows)
       (unless (and bndos-task--view-instances
-                   (equal bndos-task--problem bndos-task--rendered-problem))
-        (setq bndos-task--rendered-problem bndos-task--problem
+                   (equal problem bndos-task--rendered-problem))
+        (setq bndos-task--rendered-problem problem
               header-line-format
-              (if bndos-task--problem
-                  (propertize (concat " " bndos-task--problem) 'face 'warning)
+              (if problem
+                  (propertize (concat " " problem) 'face 'warning)
                 (propertize (if bndos-task--dashboard-view
                                 "  L Session   g r refresh   q close"
                               "  L Session   K Stack   RET review   TAB details   v agent   c canvas   + start")
@@ -1258,6 +1275,12 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   (seq-filter (lambda (buffer)
                 (with-current-buffer buffer (derived-mode-p 'bndos-task-dashboard-mode)))
               (buffer-list)))
+
+(defun bndos-task--refresh-compatibility-warning ()
+  (dolist (buffer (bndos-task--dashboard-buffers))
+    (with-current-buffer buffer (bndos-task--schedule-view))))
+
+(add-hook 'bndos-task-api-compatibility-hook #'bndos-task--refresh-compatibility-warning)
 
 (defun bndos-task--dashboard-path (path &optional project view)
   (concat path
@@ -1400,6 +1423,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defun bndos/task-dashboard-refresh ()
   "Refresh this dashboard."
   (interactive)
+  (bndos-task-api-check-version)
   (bndos-task-dashboard-refresh t))
 
 (defun bndos-task--project-at-point ()
@@ -1468,10 +1492,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 
 (defun bndos-task--register-dashboard-project (directory buffer)
   "Register DIRECTORY without blocking input in dashboard BUFFER."
-  (bndos-task-api-request
-   "POST" "/v1/projects/operations"
-   (list :action "register" :repo (expand-file-name directory))
-   :callback
+  (bndos-task-remember-project
+   directory
    (lambda (_project problem)
      (when (buffer-live-p buffer)
        (with-current-buffer buffer

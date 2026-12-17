@@ -5,7 +5,9 @@
        (doomdir (expand-file-name "../../" here))
        (build (expand-file-name
                (or (getenv "BNDOS_TEST_BUILD_DIR")
-                   (format "~/.config/emacs/.local/straight/build-%s" emacs-version)))))
+                   (expand-file-name (format "build-%s" emacs-version)
+                                     (or (getenv "BNDOS_TEST_BUILD_ROOT")
+                                         "~/.config/emacs/.local/straight"))))))
   (dolist (dir (directory-files build t "\\`[^.]"))
     (when (file-directory-p dir) (add-to-list 'load-path dir)))
   (dolist (dir '("modules/bndos/git/lisp" "modules/bndos/git/lisp/diff-review"

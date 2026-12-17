@@ -163,7 +163,8 @@
                        for request = (plist-get entry :question_id)
                        for component = (plist-get entry :component)
                        for content = (plist-get component :content)
-                       when (and request (not (plist-member entry :answer)))
+                       when (and request (not (or (plist-member entry :answer)
+                                                  (plist-get entry :withdrawn_at))))
                        append
                        (when-let* ((actions (bndos-task-view--question-actions id request content)))
                          (list (bndos-task-view--attention-item
