@@ -45,17 +45,20 @@
 
 (defun bndos-task-review-ai--watch (review key id)
   (when (buffer-live-p review)
-    (with-current-buffer review
-      (condition-case err
-          (let* ((run (bndos-task-store-run key (list :action "get" :id id)))
-                 (state (plist-get run :state)))
-            (setq bndos-task-review--ai (list :id id :agent (bndos-task-get run :plan :harness)
-                                              :status state :message state))
-            (bndos-task-review-render)
-            (if (member state '("preparing" "queued" "working" "waiting"))
-                (run-at-time 2 nil #'bndos-task-review-ai--watch review key id)
-              (bndos-task-review-ai--show run)))
-        (error (message "%s" (error-message-string err)))))))
+    (bndos-task-store-run
+     key (list :action "get" :id id)
+     (lambda (run problem)
+       (when (buffer-live-p review)
+         (if problem
+             (message "%s" problem)
+           (with-current-buffer review
+             (let ((state (plist-get run :state)))
+               (setq bndos-task-review--ai (list :id id :agent (bndos-task-get run :plan :harness)
+                                                 :status state :message state))
+               (bndos-task-review-render)
+               (if (member state '("preparing" "queued" "working" "waiting"))
+                   (run-at-time 2 nil #'bndos-task-review-ai--watch review key id)
+                 (bndos-task-review-ai--show run))))))))))
 
 (defun bndos/task-review-ai-review (&optional edit)
   "Run a managed review of the task's committed changes. With EDIT, edit instructions."
@@ -75,8 +78,12 @@
                       (let* ((id (bndos-task-new-id "ai"))
                              (plan (list :kind "ai" :base base :harness harness :model model
                                          :instructions instructions :paths [])))
-                        (bndos-task-store-run key (list :action "start" :id id :plan plan))
-                        (bndos-task-review-ai--watch review key id)))))
+                        (bndos-task-store-run
+                         key (list :action "start" :id id :plan plan)
+                         (lambda (_run problem)
+                           (if problem
+                               (message "%s" problem)
+                             (bndos-task-review-ai--watch review key id))))))))
         (if edit
             (bndos-task-draft "AI review instructions" nil start bndos-task-review-ai-instructions t)
           (funcall start (or bndos-task-review-ai-instructions "")))))))

@@ -1,41 +1,34 @@
 ;;; bndos/markdown/config.el -*- lexical-binding: t; -*-
 
-;; Rendering is overlay-only; buffer text is never modified.
+;; Keep Doom's Markdown package for its browser preview and for consumers
+;; such as diff-review.  Remap its file associations, including README.md.
+(setf (alist-get 'markdown-mode major-mode-remap-alist) #'bndos-markdown-mode
+      (alist-get 'gfm-mode major-mode-remap-alist) #'bndos-markdown-mode)
 
-(defvar bndos-markdown-latex-scale 1.35
-  "Scale factor for SVG formula previews.")
-
-(defvar bndos-markdown-latex-cache-dir
-  (file-name-concat temporary-file-directory "markdown-latex-preview/"))
-
-(defvar-local bndos-markdown-latex-overlays nil)
-(defvar-local bndos-markdown-style-overlays nil)
-(defvar-local bndos-markdown-html-overlays nil)
-
-(after! shr
-  (set-face-attribute 'shr-h1 nil :height 2.05 :weight 'bold)
-  (set-face-attribute 'shr-h2 nil :height 1.7 :weight 'bold)
-  (set-face-attribute 'shr-h3 nil :height 1.4 :weight 'bold))
-
-
-;;; xwidget preview
-
-(use-package! markdown-xwidget
-  :commands markdown-xwidget-preview-mode
+(use-package! markdown-ts-appear
+  :hook ((markdown-ts-mode . markdown-ts-appear-mode)
+         (markdown-ts-mode . bndos-markdown-enable-image-fontification-h))
   :init
-  (map! :after markdown-mode
-        :map markdown-mode-command-map
-        "x" #'markdown-xwidget-preview-mode)
-  :config
-  (setq markdown-xwidget-command (or (executable-find "pandoc") markdown-command)
-        markdown-xwidget-github-theme "dark"
-        markdown-xwidget-mermaid-theme "dark"
-        markdown-xwidget-code-block-theme "github-dark")
-  (advice-add #'markdown-xwidget-header-html :around #'bndos-markdown-xwidget-mermaid-a))
+  (setq markdown-ts-inline-images t
+        markdown-ts-appear-enable-math-preview t))
 
-(map! :after xwidget
-      :map xwidget-webkit-mode-map
-      "C-s" #'bndos/xwidget-search-forward
-      "C-r" #'bndos/xwidget-search-backward
-      :nm "n" #'bndos/xwidget-search-next
-      :nm "N" #'bndos/xwidget-search-previous)
+(map! :after markdown-ts-mode
+      :map markdown-ts-mode-map
+      :localleader
+      "p" #'markdown-preview)
+
+;; The same native heading faces are used in files and projected cells.
+(custom-set-faces!
+  '(markdown-ts-heading-1 :height 1.45)
+  '(markdown-ts-heading-2 :height 1.25)
+  '(markdown-ts-heading-3 :height 1.12))
+
+(defvar treesit-auto-install-grammar)
+
+;; Fenced languages may have their own Tree-sitter major modes.  Fontification
+;; runs during redisplay, where a missing optional grammar must not prompt.
+(defadvice! bndos-markdown-fontify-with-installed-parsers-a (fn &rest args)
+  :around '(markdown-ts--harvest-mode-treesit-configuration
+            markdown-ts--fontify-non-ts-collect-faces)
+  (let ((treesit-auto-install-grammar 'never))
+    (apply fn args)))

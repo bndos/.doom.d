@@ -16,6 +16,9 @@
 (defvar-local bndos-task-canvas--preview-owned nil)
 (defvar-local bndos-task-canvas--document nil)
 (defvar-local bndos-task-canvas--cursor nil)
+(defvar-local bndos-task-canvas--state nil)
+(defvar-local bndos-task-canvas--updated-at nil)
+(defvar-local bndos-task-canvas--connection-status nil)
 (defvar-local bndos-task-canvas--stream nil)
 (defvar-local bndos-task-canvas--retry nil)
 (defvar-local bndos-task-canvas--snapshot nil)
@@ -24,8 +27,23 @@
 (defun bndos-task-canvas--path (suffix)
   (concat "/v1/sessions/" (bndos-task-api-segment bndos-task-canvas--session) suffix))
 
+(defun bndos-task-canvas--render-status ()
+  (setq header-line-format
+        (if bndos-task-canvas--connection-status
+            (list " " bndos-task-canvas--connection-status)
+          (let* ((state (or bndos-task-canvas--state (plist-get bndos-task-canvas--info :state)))
+                 (time (when bndos-task-canvas--updated-at
+                         (ignore-errors
+                           (format-time-string "%H:%M" (date-to-time bndos-task-canvas--updated-at)))))
+                 (text (cond ((member state '("working" "waiting"))
+                              (when time (concat "Last update " time)))
+                             (state (if time (concat "Agent stopped, last update " time)
+                                      "Agent stopped")))))
+            (when text (propertize (concat " " text) 'face 'shadow))))))
+
 (defun bndos-task-canvas--status (status)
-  (setq header-line-format (when status (list " " status))))
+  (setq bndos-task-canvas--connection-status status)
+  (bndos-task-canvas--render-status))
 
 (defun bndos-task-canvas--directory-label (directory)
   (when directory
@@ -77,7 +95,8 @@
                      (when (>= (or (plist-get session :cursor) 0)
                                (or (plist-get bndos-task-canvas--info :cursor) 0))
                        (setq bndos-task-canvas--info session)
-                       (bndos-task-canvas--render-header))
+                       (bndos-task-canvas--render-header)
+                       (unless bndos-task-canvas--state (bndos-task-canvas--render-status)))
                      (when find-project (bndos-task-canvas--get-project))))))))
 
 (defun bndos-task-canvas--schedule-metadata ()
@@ -163,9 +182,12 @@
     (concat "." (substring (secure-hash 'sha256 name) 0 59))))
 
 (defun bndos-task-canvas--steps (items)
-  ;; Agent UI uses the step name as its identity. Scindo labels may repeat.
   (seq-map (lambda (item)
-             (list :name (gethash "label" item) :status (gethash "state" item)))
+             (let ((state (gethash "state" item "pending")))
+               ;; Agent UI has no stopped step icon. Use its quiet dash.
+               (list :name (gethash "label" item)
+                     :status (if (equal state "not_finished") "skipped" state)
+                     :detail (if (equal state "not_finished") "Not finished" (capitalize state)))))
            items))
 
 (defun bndos-task-canvas--display (component &optional parent)
@@ -179,8 +201,17 @@
      (list :id id :title title)
      (pcase kind
        ("progress"
-        (list :type "progress" :value (gethash "completed" content)
-              :max (gethash "total" content) :label (gethash "detail" content)))
+        (let ((completed (gethash "completed" content))
+              (total (gethash "total" content))
+              (detail (gethash "detail" content)))
+          (if (gethash "stopped_at" content)
+              (list :type "text" :face "muted"
+                    :text (string-join (delq nil (list (format "Stopped at %s/%s"
+                                                            (agent-ui-format-number completed)
+                                                            (agent-ui-format-number total))
+                                                     detail))
+                                       "\n"))
+            (list :type "progress" :value completed :max total :label detail))))
        ("steps" (list :type "steps" :steps (bndos-task-canvas--steps items)))
        ("table"
         (list :type "table" :columns (append (gethash "headings" content) nil)
@@ -222,6 +253,10 @@
                                  (gethash "children" content))))
        (_ (list :type "text" :text (format "Unsupported component: %s" kind)))))))
 
+(defun bndos-task-canvas--pending-question-p (entry)
+  (and entry (gethash "question_id" entry)
+       (not (or (gethash "answer" entry) (gethash "withdrawn_at" entry)))))
+
 (defun bndos-task-canvas--question (entry)
   "Translate question ENTRY into display content and a local answer button."
   (let* ((component (gethash "component" entry))
@@ -252,9 +287,12 @@
                                                   ('("accept_diff" . t) "Accepted")
                                                   ((or '("approve_plan" . :false)
                                                        '("accept_diff" . :false)) "Declined")
-                                                  (_ (json-serialize answer))))))))
+                                                  (_ (json-serialize answer))))))
+                          (when (gethash "withdrawn_at" entry)
+                            (list :id (concat id ".withdrawn") :type "text" :face "muted"
+                                  :text "Withdrawn"))))
           :actions
-          (when (and (not answer)
+          (when (and (bndos-task-canvas--pending-question-p entry)
                      (member kind
                              '("confirm" "choice" "form" "rank" "approve_plan" "accept_diff" "select_rows")))
             (list (list :label "Answer" :prompt question :help "Answer through Scindo"))))))
@@ -303,7 +341,18 @@
               (agent-ui-get ".empty" :canvas (current-buffer) :section ".context"))
         (agent-ui-remove ".empty" :canvas (current-buffer) :section ".context")))))
 
-(defun bndos-task-canvas--changed (name change)
+(defun bndos-task-canvas--remove-entry (name id entries)
+  "Remove ID from ENTRIES in NAME. Return non-nil if the section is gone."
+  (let ((remaining (cl-remove id entries :test #'equal :key #'bndos-task-canvas--component-id)))
+    (if remaining
+        (progn
+          (agent-ui-remove id :canvas (current-buffer) :section (bndos-task-canvas--section name))
+          (puthash name remaining bndos-task-canvas--document)
+          nil)
+      (bndos-task-canvas--clear name)
+      t)))
+
+(defun bndos-task-canvas--changed (name change time)
   (let ((entries (gethash name bndos-task-canvas--document))
         (count (hash-table-count bndos-task-canvas--document)))
     (pcase (gethash "op" change)
@@ -311,19 +360,14 @@
        (let* ((entry (gethash "entry" change))
               (id (bndos-task-canvas--component-id entry))
               (pos (cl-position id entries :test #'equal :key #'bndos-task-canvas--component-id)))
+         (when time (puthash "updated_at" time entry))
          (unless entries (bndos-task-canvas--make-section name))
          (bndos-task-canvas--show name entry)
          (if pos (setf (nth pos entries) entry)
            (puthash name (append entries (list entry)) bndos-task-canvas--document))))
       ("remove"
        (when entries
-         (let* ((id (gethash "id" change))
-                (remaining (cl-remove id entries :test #'equal :key #'bndos-task-canvas--component-id)))
-           (if remaining
-               (progn
-                 (agent-ui-remove id :canvas (current-buffer) :section (bndos-task-canvas--section name))
-                 (puthash name remaining bndos-task-canvas--document))
-             (bndos-task-canvas--clear name)))))
+         (bndos-task-canvas--remove-entry name (gethash "id" change) entries)))
       ("clear"
        (when entries (bndos-task-canvas--clear name))))
     (unless (= count (hash-table-count bndos-task-canvas--document))
@@ -338,17 +382,75 @@
              bndos-task-canvas--document)
     nil))
 
+(defun bndos-task-canvas--settle-content (content time)
+  "Freeze unfinished CONTENT at TIME and return non-nil if it changed."
+  (pcase (gethash "kind" content)
+    ("progress"
+     (when (and (not (gethash "stopped_at" content))
+                (< (gethash "completed" content) (gethash "total" content)))
+       (puthash "stopped_at" time content)))
+    ("steps"
+     (let (changed)
+       (seq-doseq (step (gethash "items" content))
+         (when (equal (gethash "state" step) "running")
+           (puthash "state" "not_finished" step)
+           (puthash "stopped_at" time step)
+           (setq changed t)))
+       changed))
+    ("panel"
+     (let (changed)
+       (seq-doseq (child (gethash "children" content))
+         (when (bndos-task-canvas--settle-content (gethash "content" child) time)
+           (setq changed t)))
+       changed))))
+
+(defun bndos-task-canvas--settle (time)
+  (maphash
+   (lambda (name entries)
+     (dolist (entry entries)
+       (let ((withdraw (bndos-task-canvas--pending-question-p entry))
+             (changed (bndos-task-canvas--settle-content
+                       (gethash "content" (gethash "component" entry))
+                       (or (gethash "updated_at" entry) time))))
+         (when withdraw
+           (puthash "withdrawn_at" time entry)
+           (remhash (gethash "question_id" entry) bndos-task-canvas--submitting))
+         (when (or withdraw changed)
+           (bndos-task-canvas--show name entry)))))
+   bndos-task-canvas--document))
+
 (defun bndos-task-canvas--event (event)
   (let ((seq (gethash "seq" event)))
     (when (> seq bndos-task-canvas--cursor)
-      (pcase (gethash "type" event)
-        ("canvas_changed" (bndos-task-canvas--changed (gethash "canvas" event) (gethash "change" event)))
-        ("canvas_answered"
-         (let ((id (gethash "question_id" event)))
-           (when-let* ((location (bndos-task-canvas--find-question id)))
-             (puthash "answer" (gethash "answer" event) (cdr location))
-             (bndos-task-canvas--show (car location) (cdr location)))
-           (remhash id bndos-task-canvas--submitting))))
+      (let ((type (gethash "type" event))
+            (time (gethash "time" event)))
+        (pcase type
+          ("canvas_changed"
+           (bndos-task-canvas--changed (gethash "canvas" event) (gethash "change" event) time))
+          ("canvas_answered"
+           (let ((id (gethash "question_id" event)))
+             (when-let* ((location (bndos-task-canvas--find-question id)))
+               (puthash "answer" (gethash "answer" event) (cdr location))
+               (bndos-task-canvas--show (car location) (cdr location)))
+             (remhash id bndos-task-canvas--submitting)))
+          ("canvas_settled" (bndos-task-canvas--settle time))
+          ("canvas_withdrawn"
+           (let ((id (gethash "question_id" event)))
+             (when-let* ((location (bndos-task-canvas--find-question id))
+                         ((bndos-task-canvas--pending-question-p (cdr location))))
+               (when (bndos-task-canvas--remove-entry
+                      (car location) (bndos-task-canvas--component-id (cdr location))
+                      (gethash (car location) bndos-task-canvas--document))
+                 (bndos-task-canvas--render-sections)))
+             (remhash id bndos-task-canvas--submitting)))
+          ("state" (setq bndos-task-canvas--state (gethash "state" event)))
+          ((or "prompt_started" "permission_resolved") (setq bndos-task-canvas--state "working"))
+          ("permission_requested" (setq bndos-task-canvas--state "waiting")))
+        (when (and time (member type '("canvas_changed" "canvas_answered")))
+          (setq bndos-task-canvas--updated-at time))
+        (when (member type '("canvas_changed" "canvas_answered" "state" "prompt_started"
+                             "permission_resolved" "permission_requested"))
+          (bndos-task-canvas--render-status)))
       (setq bndos-task-canvas--cursor seq)
       (bndos-task-canvas--schedule-metadata))))
 
@@ -362,7 +464,10 @@
                (seq-do (lambda (entry) (bndos-task-canvas--show name entry)) entries)))
            (gethash "canvases" snapshot))
   (bndos-task-canvas--render-sections)
-  (setq bndos-task-canvas--cursor (gethash "cursor" snapshot)))
+  (setq bndos-task-canvas--cursor (gethash "cursor" snapshot)
+        bndos-task-canvas--state (gethash "state" snapshot)
+        bndos-task-canvas--updated-at (gethash "canvas_updated_at" snapshot))
+  (bndos-task-canvas--render-status))
 
 (defun bndos-task-canvas--stop ()
   (when bndos-task-canvas--retry (cancel-timer bndos-task-canvas--retry))
@@ -474,7 +579,7 @@
   "Handle the local Agent UI button for Scindo question ID."
   (let* ((buffer (current-buffer))
          (entry (cdr (bndos-task-canvas--find-question id))))
-    (unless (and entry (not (gethash "answer" entry))
+    (unless (and (bndos-task-canvas--pending-question-p entry)
                  (not (gethash id bndos-task-canvas--submitting)))
       (user-error "Scindo question is no longer available"))
     (let ((answer (bndos-task-canvas--read-answer (gethash "content" (gethash "component" entry)))))
@@ -482,9 +587,9 @@
       (when (buffer-live-p buffer)
         (with-current-buffer buffer
           (let ((current (cdr (bndos-task-canvas--find-question id))))
-            (unless (and current (not (gethash "answer" current))
+            (unless (and (bndos-task-canvas--pending-question-p current)
                          (not (gethash id bndos-task-canvas--submitting)))
-              (user-error "Scindo question was answered while you were editing")))
+              (user-error "Scindo question closed while you were editing")))
           (puthash id t bndos-task-canvas--submitting)
           (condition-case err
               (bndos-task-api-request

@@ -1576,10 +1576,11 @@ as one atomic window.  The keys are those of `diff-review-mode';
 
 (defun diff-review-sidebar--header ()
   "The sidebar's header line: the head and the review's summary."
-  (diff-review--in-review
-    (if diff-review-host (diff-review--host-header)   ; bndos
-      (concat (propertize (format " %s  " diff-review--head-name) 'face 'bold)
-              (diff-review--summary)))))
+  (when-let* ((review (diff-review--review-buffer)))
+    (with-current-buffer review
+      (if diff-review-host (diff-review--host-header)   ; bndos
+        (concat (propertize (format " %s  " diff-review--head-name) 'face 'bold)
+                (diff-review--summary))))))
 
 (defun diff-review-sidebar--render ()
   "Redraw the sidebar.  The sidebar buffer must be current."
@@ -3233,21 +3234,22 @@ shares is shown once, in front."
 
 (defun diff-review--file-header ()
   "The header line of a file: its place, status, path, counts, hunk and keys."
-  (let* ((hunk (diff-review--hunk-number))
-         (hunks (length diff-review--hunks))
-         (focus diff-review--focus)
-         (keys (if diff-review-file-header-keys
-                   (concat "   " (diff-review--key-hints
-                                  '((diff-review-next-hunk . "next hunk")
-                                    (diff-review-viewed-and-next . "viewed")
-                                    (diff-review-comment-in-view . "comment")
-                                    (diff-review-toggle-view . "diff view")
-                                    (diff-review-toggle-focus . "focus")
-                                    (diff-review-overview . "overview"))))
-                 "")))
-    (let ((file (diff-review--this-file))   ; this buffer's, before entering the review
-          (i (diff-review--this-index)))
-      (diff-review--in-review
+  (when-let* ((review (diff-review--review-buffer))
+              (i (diff-review--this-index))
+              (file (with-current-buffer review (diff-review--file i))))
+    (let ((hunk (diff-review--hunk-number))
+          (hunks (length diff-review--hunks))
+          (focus diff-review--focus)
+          (keys (if diff-review-file-header-keys
+                    (concat "   " (diff-review--key-hints
+                                   '((diff-review-next-hunk . "next hunk")
+                                     (diff-review-viewed-and-next . "viewed")
+                                     (diff-review-comment-in-view . "comment")
+                                     (diff-review-toggle-view . "diff view")
+                                     (diff-review-toggle-focus . "focus")
+                                     (diff-review-overview . "overview"))))
+                  "")))
+      (with-current-buffer review
         (concat
          (propertize (format " %d/%d " (1+ i) (length diff-review--files)) 'face 'shadow)
          (propertize (plist-get file :status)

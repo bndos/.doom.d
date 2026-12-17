@@ -85,21 +85,13 @@
 
 (map! "s-N" #'bndos/flash-buffer)
 
-(custom-set-faces!
+;; These surfaces are part of the owner's dark palette.
+(custom-theme-set-faces! 'doom-ephemeral
   '(default :background "#000000" :foreground "#ffffff")
   '(cursor :background "#ffed00" :foreground "#000000")
   '(fringe :background "#000000")
   '(header-line :background "#000000")
   '(hl-line :background "#272737")
-  '(region :background "#3d1212")
-  '(highlight :background "#331212" :foreground "#ffffff")
-  '(match :background "#000000")
-  '(font-lock-comment-face :foreground "#545577")
-  '(help-key-binding :background "#161616" :foreground "#ffffff" :box nil)
-  '(whitespace-tab :background "#000000")
-  '(whitespace-space :background "#000000")
-
-  ;; Windows, mode-line, tab-bar
   '(mode-line :background "#101010")
   '(mode-line-active :background "#050505")
   '(mode-line-inactive :background "#000000" :box nil)
@@ -109,7 +101,17 @@
   '(vertical-border :foreground "#3d263e")
   '(tab-bar :height 1.1 :background "#000000")
   '(tab-bar-tab :weight bold :foreground "#ff79c6" :background "#000000")
-  '(tab-bar-tab-inactive :weight normal :foreground "#ffffff" :background "#000000")
+  '(tab-bar-tab-inactive :weight normal :foreground "#ffffff" :background "#000000"))
+
+(custom-set-faces!
+  '(region :background "#3d1212")
+  '(highlight :background "#331212" :foreground "#ffffff")
+  '(match :background "#000000")
+  '(font-lock-comment-face :foreground "#545577")
+  '(help-key-binding :background "#161616" :foreground "#ffffff" :box nil)
+  '(whitespace-tab :background "#000000")
+  '(whitespace-space :background "#000000")
+
   '(+dashboard-banner :foreground "#fafaf3")
 
   ;; Completion, search, symbol highlights
@@ -121,7 +123,7 @@
   '(pulse-highlight-face :background "#331212" :inherit bold)
   '(pulse-highlight-start-face :background "#331212" :inherit bold)
 
-  ;; Markdown, org, shr, EIN
+  ;; Markdown, org, shr
   '(markdown-code-face :inherit fixed-pitch :height 1.0 :background "#161616" :foreground "#ffffff")
   '(markdown-inline-code-face :inherit fixed-pitch :height 1.0 :background "#161616" :foreground "#ffffff")
   '(markdown-pre-face :inherit fixed-pitch :height 1.0 :background "#161616" :foreground "#ffffff")
@@ -131,7 +133,6 @@
   '(org-block-begin-line :background "#0f0f0f")
   '(org-block :background "#0f0f0f")
   '(org-block-end-line :background "#0f0f0f")
-  '(ein:basecell-input-area-face :background "#0f0f0f")
 
   ;; Neutral review threads: this theme's `highlight' reads as a removal.
   '(diff-review-comment :foreground "#b4b4c8" :background "#141420" :extend t)

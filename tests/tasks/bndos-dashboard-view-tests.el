@@ -12,6 +12,28 @@
   (cl-letf (((symbol-function 'bndos-task-store-common-dir) #'ignore))
     (bndos-task-dashboard-accept-view snapshot)))
 
+(ert-deftest bndos-dashboard-view-favors-branches-when-narrow ()
+  (let* ((repo "/fixture/")
+         (branch "feature/dashboard-layout")
+         (title "A long session title that would crowd the branch")
+         (session `(:id "session" :cwd ,repo :title ,title :state "idle"))
+         (bndos-task--sessions '((:id "standalone" :cwd "/elsewhere/"
+                                  :title "Inspect queue metrics" :state "idle")))
+         (bndos-task--snapshot nil)
+         (snapshot (list (list :project (list :repo repo)
+                               :tasks (list (bndos-test-view-task "task" repo branch "main" session))))))
+    (with-temp-buffer
+      (bndos-task-dashboard-mode)
+      (cl-letf (((symbol-function 'bndos-task--current-view-width) (lambda () 72)))
+        (bndos-test-view-accept snapshot))
+      (goto-char (bndos-task--heading-position "task"))
+      (let ((line (buffer-substring-no-properties (line-beginning-position) (line-end-position))))
+        (should (string-search branch line))
+        (should-not (string-search title line))
+        (should (<= (string-width line) 72)))
+      (goto-char (bndos-task--heading-position "standalone" 'bndos-task-session-id))
+      (should (search-forward "Inspect queue metrics" (line-end-position) t)))))
+
 (ert-deftest bndos-dashboard-event-filter-assembles-split-lines ()
   (let* ((body (make-string 65536 ?x))
          (event (concat "data: {\"title\":\"" body "\",\r\ndata: \"active\":true}\r\n\r\n"))
@@ -40,7 +62,10 @@
                                  (:title "Rollback now?" :content (:kind "confirm" :prompt "Roll back?")))
                                 (:question_id "answered" :answer nil
                                  :component (:title "Answered already"
-                                             :content (:kind "confirm" :prompt "Continue?")))))))
+                                             :content (:kind "confirm" :prompt "Continue?")))
+                                (:question_id "withdrawn" :withdrawn_at "2026-12-16T20:08:00Z"
+                                 :component (:title "Withdrawn question"
+                                             :content (:kind "confirm" :prompt "Ship?")))))))
          (bndos-task--sessions (list session))
          (bndos-task--snapshot nil)
          (bndos-task-store--rows (make-hash-table :test #'equal))
@@ -55,6 +80,7 @@
       (should (< (point) (bndos-task--heading-position "task")))
       (should-not (bndos-task--heading-position "release" 'bndos-task-session-id))
       (should-not (string-search "Answered already" (buffer-string)))
+      (should-not (string-search "Withdrawn question" (buffer-string)))
       (cl-letf (((symbol-function 'bndos-task-api-request)
                  (lambda (method path body &rest _)
                    (push (list method path (json-serialize body :null-object nil)) calls))))

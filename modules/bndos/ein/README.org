@@ -1,0 +1,18 @@
+#+title: EIN notebooks
+
+With =:bndos markdown= enabled, Markdown cells render automatically as you
+read a worksheet. Enter a cell's input area to reveal all of its source, then
+leave the input to render it again. =M-RET= advances from Markdown and executes
+and advances from code. In Evil normal state, =SPC= and =Shift-RET= also advance.
+
+EIN uses polymode indirect buffers to edit a shared worksheet. Each rendered
+cell is parsed separately in a scratch =markdown-ts-mode= buffer with
+=markdown-ts-appear= enabled. The worksheet receives only display overlays
+from that buffer. Its source, undo records, cell boundaries, code and output
+remain under EIN's control. Renderings near the worksheet window are cached
+and checked against current cell text and bounds on redisplay.
+
+Notebook cells project the package's fontification, links, tables and local
+images that Emacs can resolve. Worksheets and standalone Markdown request MathJax SVGs asynchronously.
+Display formulas are indented while their preview is pending or unavailable. Link commands are
+available after entering a cell.

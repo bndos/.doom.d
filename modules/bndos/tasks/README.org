@@ -27,6 +27,11 @@ Emacs reads its bearer token from =~/.scindo/sessions/token= and uses
 =~/.local/bin/scindo-sessions acp --session ID=. For a private daemon, set
 =SCINDO_SESSIONS_URL= and =SCINDO_SESSIONS_DIR= before starting Emacs.
 
+If the dashboard reports an outdated session manager, replace
+=scindo-sessions= through its existing installation and restart the same
+service. Press =g r= to recheck compatibility. The session menu dims
+model, helper, reviewer, and fork actions while the manager is outdated.
+
 * Use
 
 | Key         | Command                    | Action                            |
@@ -176,7 +181,12 @@ The canvas follows Scindo's event stream and resumes from the last
 received event after a disconnect. Named canvases have foldable
 sections. A lone default canvas opens directly into its components.
 Press =g= to reload from the daemon. On a question, move to
-=Answer= and press =RET= to enter your response. Answers from any connected client appear in Emacs and remove the answer button.
+=Answer= and press =RET= to enter your response. Answers from any
+connected client appear in Emacs and remove the answer button.
+When Scindo settles the canvas, running steps read "Not finished",
+progress keeps its last reported count, and withdrawn questions stay
+visible with their answer buttons removed. The top line shows when the
+canvas last changed in local time.
 
 Managed agents publish to the daemon through =scindo-sessions canvas=
 or the daemon's =scindo_canvas= MCP server. Emacs uses Agent UI for
@@ -227,9 +237,10 @@ Scindo owns project/task records, session journals and permissions. It
 serves review documents and drafts stored under =<common git dir>/review=.
 Task-parent changes go to the daemon.
 
-Run =tests/tasks/run-tests.sh= for byte compilation and =emacs -Q --batch=
-tests. The runner tests the installer with a local HTTP server and fake
-service managers. It runs the integration tests against an installed Scindo
-binary on an ephemeral loopback port, with disposable state and the ACP
-and forge fixtures in =tests/tasks/fixtures/=. Set =SCINDO_SESSIONS_BIN=
-to select a different build.
+Run =tests/tasks/run-tests.sh= for installer tests, byte compilation, and
+the release ERT suite. Installer tests use a local HTTP server and fake
+service managers. The ERT workers start disposable Scindo daemons on
+ephemeral loopback ports and use the mock agents and forge in this
+repository. Run =tests/tasks/stress/run --duration 7200= for the separate
+load and soak. Both runners use the installed binary by default. Set
+=SCINDO_SESSIONS_BIN= to select a different build.

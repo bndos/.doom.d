@@ -12,6 +12,24 @@ emacs=${EMACS:-/Applications/Emacs.app/Contents/MacOS/Emacs}
 emacsclient=$(command -v emacsclient)
 timeout=$(command -v timeout || command -v gtimeout)
 seconds=${STRESS_SECONDS:-7200}
+updates=100
+clean_build=false
+while (($#)); do
+  case $1 in
+    --duration) seconds=${2:?Missing duration}; shift 2 ;;
+    --updates) updates=${2:?Missing update count}; shift 2 ;;
+    --clean-build) clean_build=true; shift ;;
+    -h|--help)
+      echo "Usage: $0 [--duration SECONDS] [--updates PER_TURN] [--clean-build]"
+      exit 0 ;;
+    *) echo "Unknown option $1" >&2; exit 2 ;;
+  esac
+done
+[[ $seconds =~ ^[1-9][0-9]*$ && $updates =~ ^[1-9][0-9]*$ ]] ||
+  { echo "Duration and update count must be positive integers" >&2; exit 2; }
+[[ -x $scindo ]] || { echo "Install scindo-sessions or set SCINDO_SESSIONS_BIN" >&2; exit 1; }
+load_seconds=$((60 + updates * 2))
+runtime=$((seconds + load_seconds + 55))
 evidence=${STRESS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/emacs-stress-results.XXXXXXXX")}
 mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd -P)
@@ -44,36 +62,40 @@ trap 'exit 130' INT TERM
 printf 'Private run %s\nEvidence %s\n' "$root" "$evidence"
 mkdir -p "$root"/{repos,worktrees,home,state,sockets,bin,doom-core,local/straight}
 python3 "$here/seed.py" "$root" "$source_db" "$HOME" > "$root/seed.log"
-git -C "$source_core" archive HEAD | tar -xf - -C "$root/doom-core"
-cp -cR "$source_core/.git" "$root/doom-core/.git"
-git -C "$source_core/sources/doom+" archive HEAD | tar -xf - -C "$root/doom-core/sources/doom+"
-cp -cR "$source_core/.local/straight/repos" "$root/local/straight/repos"
 
 printf '%s\n' "$scindo" > "$root/scindo-bin"
 python3 - "$root" "$here/peer.py" "$(command -v python3)" "$fixtures/peer.py" <<'PY'
-import json, pathlib, shutil, sys
+import json, pathlib, sys
 root, peer, python, fixture = sys.argv[1:]
 harnesses = {
     "stress": {"protocol": "acp", "program": python, "args": [peer]},
     "reviewer": {"protocol": "codex", "program": python,
                  "args": [fixture, "codex"]},
 }
-for harness in ("codex-acp", "claude-agent-acp"):
-    if program := shutil.which(harness):
-        harnesses[harness] = {"protocol": "acp", "program": program}
 pathlib.Path(root, "harnesses.json").write_text(json.dumps(harnesses))
 PY
 install -m 700 "$fixtures/forge.py" "$root/bin/gh"
+for tool in git python3; do
+  ln -s "$(command -v "$tool")" "$root/bin/$tool"
+done
 printf '{}\n' > "$root/forge.json"
 
 safe_path="$root/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
-env HOME="$root/home" DOOMDIR="$config" DOOMLOCALDIR="$root/local" \
-  EMACSDIR="$root/doom-core" EMACS="$emacs" XDG_DATA_HOME="$root/home/.local/share" \
-  "$timeout" -k 15 "${STRESS_SYNC_TIMEOUT:-2400}" "$root/doom-core/bin/doom" sync -e \
-  > "$root/sync.log" 2>&1
+build_root="$source_core/.local/straight"
+if $clean_build; then
+  git -C "$source_core" archive HEAD | tar -xf - -C "$root/doom-core"
+  cp -cR "$source_core/.git" "$root/doom-core/.git"
+  git -C "$source_core/sources/doom+" archive HEAD | tar -xf - -C "$root/doom-core/sources/doom+"
+  cp -cR "$source_core/.local/straight/repos" "$root/local/straight/repos"
+  env HOME="$root/home" DOOMDIR="$config" DOOMLOCALDIR="$root/local" \
+    EMACSDIR="$root/doom-core" EMACS="$emacs" XDG_DATA_HOME="$root/home/.local/share" \
+    "$timeout" -k 15 "${STRESS_SYNC_TIMEOUT:-2400}" "$root/doom-core/bin/doom" sync -e \
+    > "$root/sync.log" 2>&1
+  build_root="$root/local/straight"
+fi
 
-"$timeout" -k 5 "$((seconds + 180))" env -i HOME="$root/home" PATH="$safe_path" \
+"$timeout" -k 5 "$runtime" env -i HOME="$root/home" PATH="$root/bin" \
   TMPDIR="$root" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME="Stress Fixture" GIT_AUTHOR_EMAIL=fixture@example.test \
   GIT_COMMITTER_NAME="Stress Fixture" GIT_COMMITTER_EMAIL=fixture@example.test \
@@ -99,9 +121,8 @@ cat > "$root/bootstrap.el" <<'EL'
 (with-temp-file (expand-file-name "emacs.pid" (getenv "BNDOS_STRESS_ROOT"))
   (insert (number-to-string (emacs-pid))))
 EL
-emacs_version=$("$timeout" 15 "$emacs" -Q --batch --eval "(princ emacs-version)")
-"$timeout" -k 5 "$((seconds + 180))" env -i HOME="$root/home" PATH="$safe_path" \
-  TMPDIR="$root" BNDOS_TEST_BUILD_DIR="$root/local/straight/build-$emacs_version" \
+"$timeout" -k 5 "$runtime" env -i HOME="$root/home" PATH="$safe_path" \
+  TMPDIR="$root" BNDOS_TEST_BUILD_ROOT="$build_root" \
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   SCINDO_SESSIONS_URL="http://$address" SCINDO_SESSIONS_DIR="$root/state" \
   SCINDO_SESSIONS_BIN="$scindo" BNDOS_STRESS_ROOT="$root" \
@@ -116,12 +137,22 @@ for _ in {1..150}; do
   sleep 0.2
 done
 client() { "$timeout" 30 "$emacsclient" --socket-name "$STRESS_SOCKET" --eval "$@"; }
-client "(unless (and (daemonp) (not init-file-had-error) (featurep 'bndos-task-dashboard)) (error \"Task dashboard daemon did not initialize\"))"
-client "(load \"$here/gui.el\")"
-client '(stress-open-dashboards)'
-client '(progn (run-at-time 0 60 (quote stress-resource-sample)) (run-at-time 180 300 (quote stress-reopen-dashboard)))'
-"$timeout" -k 5 180 python3 "$here/load.py" "$root" > "$root/load.log" 2>&1 &
+client "(unless (and (daemonp) (not init-file-had-error) (featurep 'bndos-task-dashboard)) (error \"Task dashboard daemon did not initialize\"))" >/dev/null
+client "(load \"$here/gui.el\")" >/dev/null
+client '(stress-open-dashboards)' >/dev/null
+client '(progn (run-at-time 0 60 (quote stress-resource-sample)) (run-at-time 180 300 (quote stress-reopen-dashboard)))' >/dev/null
+measure() {
+  local phase
+  trap 'kill "$phase" 2>/dev/null || true; wait "$phase" || true; exit 130' INT TERM
+  "$timeout" -k 5 "$load_seconds" python3 "$here/load.py" "$root" "$updates" > "$root/load.log" 2>&1 &
+  phase=$!
+  wait "$phase"
+  "$timeout" -k 5 "$((seconds + 20))" python3 "$here/soak.py" \
+    "$root" "$emacsclient" "$STRESS_SOCKET" "$seconds" &
+  phase=$!
+  wait "$phase"
+}
+measure &
 load=$!
 wait "$load"
 load=
-python3 "$here/soak.py" "$root" "$emacsclient" "$STRESS_SOCKET" "$seconds"

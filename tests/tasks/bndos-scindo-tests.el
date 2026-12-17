@@ -18,6 +18,79 @@
 (defun bndos-test-scindo-status (id)
   (bndos-task-api-request "GET" (concat "/v1/sessions/" id)))
 
+(defun bndos-test-scindo-register (repo)
+  (pcase-let ((`(,project ,problem)
+               (bndos-test-await (lambda (callback) (bndos/task-add-project repo callback)))))
+    (should-not problem)
+    (should (equal (plist-get project :repo) (directory-file-name repo)))))
+
+(ert-deftest bndos-scindo-synchronous-actions-time-out-on-a-stalled-manager ()
+  ;; The kernel accepts connections, but this server sends no HTTP response.
+  (let* ((server (make-network-process :name "scindo-stalled-fixture"
+                                      :server t :host "127.0.0.1" :service t :noquery t))
+         (bndos-task-service-url (format "http://127.0.0.1:%s" (process-contact server :service)))
+         (started (float-time)))
+    (unwind-protect
+        (let ((err (should-error (bndos-task-api-request "POST" "/v1/projects/operations"
+                                                         '(:action "register"))
+                                 :type 'user-error)))
+          (should (< (- (float-time) started) (+ bndos-task-api--sync-timeout 1)))
+          (should (string-match-p "Refresh to check whether the action completed"
+                                  (error-message-string err))))
+      (delete-process server))))
+
+(ert-deftest bndos-scindo-dashboard-retains-one-compatibility-warning ()
+  (let ((bndos-task-api--outdated-manager nil)
+        (bndos-task-api--version-probe nil)
+        (bndos-task-api-compatibility-hook bndos-task-api-compatibility-hook)
+        (changes 0)
+        (replies '("{}\n200" "\n404" "\n404"
+                   "{\"api_revision\":1,\"daemon_version\":\"fixture\",\"features\":[]}\n200"
+                   "{\"api_revision\":0,\"daemon_version\":\"fixture\",\"features\":[]}\n200"
+                   "\n404" "[]\n200"))
+        calls)
+    (add-hook 'bndos-task-api-compatibility-hook (lambda () (cl-incf changes)))
+    (cl-letf (((symbol-function 'bndos-proc-run)
+               (cl-function (lambda (_program args &key callback &allow-other-keys)
+                              (push (cadr (member "--url" args)) calls)
+                              (funcall callback (list :stdout (pop replies) :exit 0))))))
+      (with-temp-buffer
+        (bndos-task-dashboard-mode)
+        (bndos-task-api-check-version)
+        (should-not (bndos-task-api-outdated-p))
+        (should (= changes 0))
+        (bndos-task-api-check-version)
+        (should (bndos-task-api-outdated-p))
+        (should (= changes 1))
+        (should (string-suffix-p "/v1/version" (cadr calls)))
+        (should (string-suffix-p "/v1/harnesses" (car calls)))
+        (bndos-task-dashboard-accept-view nil)
+        (should (string-search bndos-task-api-outdated-message header-line-format))
+        (should-error (bndos-task-api-request "GET" "/v1/sessions/id/models") :type 'user-error)
+        (should (= (length calls) 3))
+        (should (= changes 1))
+        (bndos-task-api-check-version)
+        (should-not (bndos-task-api-outdated-p))
+        (should (= changes 2))
+        (bndos-task-dashboard-accept-view nil)
+        (should-not (string-search bndos-task-api-outdated-message header-line-format))
+        (bndos-task-api-check-version)
+        (should (bndos-task-api-outdated-p))
+        (should (= changes 3))
+        (bndos-task-api-check-version)
+        (should-not (bndos-task-api-outdated-p))
+        (should (= changes 4))))))
+
+(ert-deftest bndos-scindo-role-route-distinguishes-a-missing-session ()
+  (let ((bndos-task-api--outdated-manager nil)
+        (path "/v1/sessions/missing/models")
+        (manager (bndos-task-api--manager)))
+    (should-error (bndos-task-api--decode "{\"error\":\"session not found\"}\n404" 0 nil path manager)
+                  :type 'user-error)
+    (should-not (bndos-task-api-outdated-p))
+    (should-error (bndos-task-api--decode "\n404" 0 nil path manager) :type 'user-error)
+    (should (bndos-task-api-outdated-p))))
+
 (defun bndos-test-scindo-forge (repo branch state &optional base)
   (with-temp-file (getenv "SCINDO_TEST_FORGE")
     (insert (json-serialize (list :head (bndos-test-git repo "rev-parse" "HEAD")
@@ -57,7 +130,7 @@
   (should-not (executable-find "bndos-task"))
   (should-not (executable-find "hydra-acp"))
   (bndos-test-with-repo repo
-    (bndos/task-add-project repo)
+    (bndos-test-scindo-register repo)
     (bndos-task-api-project
      "register" repo :defaults '(:mcp_servers (:docs (:transport "http" :url "https://fixture.example/mcp"))))
     (let* ((task (bndos-test-scindo-start repo "feature" "Écho \"quoted\" \\ path\nsecond line"))
@@ -124,7 +197,7 @@
 
 (ert-deftest bndos-scindo-adopt-and-stack ()
   (bndos-test-with-repo repo
-    (bndos/task-add-project repo)
+    (bndos-test-scindo-register repo)
     (let* ((layer (bndos-test-scindo-start repo "layer"))
            (worktree (bndos-test-worktree repo "top" "layer"))
            (key (bndos-task-ensure-record (bndos-task--common-dir-sync repo) worktree "top"))

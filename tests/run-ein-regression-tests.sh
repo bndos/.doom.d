@@ -7,7 +7,6 @@ DOOMDIR="${DOOMDIR:-$HOME/.config/doom}"
 EMACS_BIN="${EMACS_BIN:-$HOME/.local/bin/emacs}"
 EMACSCLIENT_BIN="${EMACSCLIENT_BIN:-$HOME/.local/bin/emacsclient}"
 SOCKET="doom-ein-regression-$$"
-TEST_FILE="$DOOMDIR/tests/ein-regression-tests.el"
 RESULTS="$(mktemp)"
 
 export DOOMDIR
@@ -24,7 +23,8 @@ trap cleanup EXIT
 
 timeout 300 "$EMACSCLIENT_BIN" -s "$SOCKET" --eval "
 (progn
-  (load-file \"$TEST_FILE\")
+  (load-file \"$DOOMDIR/tests/ein-regression-tests.el\")
+  (load-file \"$DOOMDIR/tests/markdown-rendering-tests.el\")
   (with-temp-file \"$RESULTS\"
     (dolist (test (ert-select-tests '(tag ein-regression) t))
       (let* ((status (with-timeout (10 'timeout)
