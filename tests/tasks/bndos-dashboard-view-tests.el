@@ -12,6 +12,23 @@
   (cl-letf (((symbol-function 'bndos-task-store-common-dir) #'ignore))
     (bndos-task-dashboard-accept-view snapshot)))
 
+(ert-deftest bndos-dashboard-view-favors-branches-when-narrow ()
+  (let* ((repo "/fixture/")
+         (branch "feature/dashboard-layout")
+         (title "A long session title that would crowd the branch")
+         (session `(:id "session" :cwd ,repo :title ,title :state "idle"))
+         (snapshot (list (list :project (list :repo repo)
+                               :tasks (list (bndos-test-view-task "task" repo branch "main" session))))))
+    (with-temp-buffer
+      (bndos-task-dashboard-mode)
+      (cl-letf (((symbol-function 'bndos-task--current-view-width) (lambda () 72)))
+        (bndos-test-view-accept snapshot))
+      (goto-char (bndos-task--heading-position "task"))
+      (let ((line (buffer-substring-no-properties (line-beginning-position) (line-end-position))))
+        (should (string-search branch line))
+        (should-not (string-search title line))
+        (should (<= (string-width line) 72))))))
+
 (ert-deftest bndos-dashboard-event-filter-assembles-split-lines ()
   (let* ((body (make-string 65536 ?x))
          (event (concat "data: {\"title\":\"" body "\",\r\ndata: \"active\":true}\r\n\r\n"))

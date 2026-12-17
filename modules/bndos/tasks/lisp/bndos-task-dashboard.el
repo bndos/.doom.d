@@ -878,9 +878,13 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (point)))
 
 (defun bndos-task--column-widths (width)
-  (let ((branch (min 32 (max 14 (/ width 4))))
-        (harness (if (< width 88) 10 14)))
-    (list branch (min 46 (max 10 (- width branch harness 30))) harness 12)))
+  (let* ((harness (min 14 (max 7 (- width 73))))
+         (state 10)
+         ;; Activity takes eight columns and the four gaps take eight more.
+         ;; Reserve the Session heading before allocating space to branches.
+         (subject-width (max 21 (- width harness state 16)))
+         (branch (min 32 (- subject-width 7))))
+    (list branch (min 46 (- subject-width branch)) harness state)))
 
 (defun bndos-task--history-parts (width)
   (let ((widths (bndos-task--column-widths width))
