@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Run Emacs against a disposable Scindo daemon and the upstream ACP/forge peers.
+# Run Emacs against a disposable Scindo daemon and the local ACP and forge fixtures.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 emacs=$(command -v "${EMACS:-emacs}")
 scindo=${SCINDO_SESSIONS_BIN:-$HOME/.local/bin/scindo-sessions}
-fixtures=${SCINDO_SESSIONS_FIXTURES:-$HOME/Projects/swivelnode-mono/swivelnode/crates/scindo-sessions/tests/fixtures}
+fixtures=$here/fixtures
+[[ -x $scindo ]] || { echo "Install scindo-sessions or set SCINDO_SESSIONS_BIN" >&2; exit 1; }
 timeout=$(command -v timeout || command -v gtimeout)
+if [[ ${1:-} != --private ]]; then
+  EMACS="$emacs" python3 "$here/test-installer.py"
+fi
 root=$(mktemp -d)
 daemon=
 cleanup() {
@@ -34,7 +38,8 @@ if command -v hydra-acp || command -v bndos-task; then
   echo "Legacy executables must be absent from the test PATH" >&2
   exit 1
 fi
-unset SCINDO_SESSIONS_TOKEN SCINDO_SESSIONS_URL SCINDO_SESSIONS_DIR
+unset SCINDO_SESSIONS_TOKEN SCINDO_SESSIONS_URL SCINDO_SESSIONS_DIR SCINDO_SESSIONS_DATABASE_URL
+unset SCINDO_SESSION_ID SCINDO_CANVAS_TOKEN SCINDO_CANVAS_URL SCINDO_TOKEN
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.test
@@ -50,10 +55,10 @@ import json
 import sys
 peer = sys.argv[1]
 json.dump({
-    "stub": {"protocol": "acp", "program": "python3", "args": [peer, "acp", "unique"],
+    "stub": {"protocol": "acp", "program": "python3", "args": [peer, "acp"],
              "allowed_mcp": {"docs": {"transport": "http", "url": "https://fixture.example/mcp"}}},
-    "canvas": {"protocol": "acp", "program": "python3", "args": [peer, "acp", sys.argv[2], "unique"]},
-    "reviewer": {"protocol": "codex", "program": "python3", "args": [peer, "codex", "unique"]},
+    "canvas": {"protocol": "acp", "program": "python3", "args": [peer, "acp", sys.argv[2]]},
+    "reviewer": {"protocol": "codex", "program": "python3", "args": [peer, "codex"]},
 }, sys.stdout)
 PY
 HOME="$root/home" "$scindo" daemon --listen 127.0.0.1:0 --workspace-root "$root/workspaces" \
