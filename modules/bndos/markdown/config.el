@@ -16,6 +16,8 @@
       :localleader
       "p" #'markdown-preview)
 
+(defvar treesit-auto-install-grammar)
+
 ;; Fenced languages may have their own Tree-sitter major modes.  Fontification
 ;; runs during redisplay, where a missing optional grammar must not prompt.
 (defadvice! bndos-markdown-fontify-with-installed-parsers-a (fn &rest args)

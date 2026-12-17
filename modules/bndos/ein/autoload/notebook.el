@@ -117,6 +117,8 @@ ewoc node, which can drift while an indirect edit buffer is rendering."
             (when-let* ((node (ein:worksheet-get-current-ewoc-node)))
               (ein:worksheet-goto-next-input node))))))))
 
+(defvar ein:%worksheet%)
+
 ;;;###autoload
 (defun bndos/ein-run-cell-and-next ()
   "Execute a code cell and advance, or advance from a Markdown cell."
