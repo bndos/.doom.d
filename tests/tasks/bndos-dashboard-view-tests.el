@@ -17,6 +17,9 @@
          (branch "feature/dashboard-layout")
          (title "A long session title that would crowd the branch")
          (session `(:id "session" :cwd ,repo :title ,title :state "idle"))
+         (bndos-task--sessions '((:id "standalone" :cwd "/elsewhere/"
+                                  :title "Inspect queue metrics" :state "idle")))
+         (bndos-task--snapshot nil)
          (snapshot (list (list :project (list :repo repo)
                                :tasks (list (bndos-test-view-task "task" repo branch "main" session))))))
     (with-temp-buffer
@@ -27,7 +30,9 @@
       (let ((line (buffer-substring-no-properties (line-beginning-position) (line-end-position))))
         (should (string-search branch line))
         (should-not (string-search title line))
-        (should (<= (string-width line) 72))))))
+        (should (<= (string-width line) 72)))
+      (goto-char (bndos-task--heading-position "standalone" 'bndos-task-session-id))
+      (should (search-forward "Inspect queue metrics" (line-end-position) t)))))
 
 (ert-deftest bndos-dashboard-event-filter-assembles-split-lines ()
   (let* ((body (make-string 65536 ?x))

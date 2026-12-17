@@ -877,17 +877,18 @@ opens unseen for it.  In a pr-review buffer, its own tree."
           (when section (goto-char (oref section start))))))
     (point)))
 
-(defun bndos-task--column-widths (width)
+(defun bndos-task--column-widths (width &optional sessions-only)
   (let* ((harness (min 14 (max 7 (- width 73))))
          (state 10)
          ;; Activity takes eight columns and the four gaps take eight more.
          ;; Reserve the Session heading before allocating space to branches.
          (subject-width (max 21 (- width harness state 16)))
-         (branch (min 32 (- subject-width 7))))
+         (branch-limit (if sessions-only (max 14 (/ width 4)) 32))
+         (branch (min 32 branch-limit (- subject-width 7))))
     (list branch (min 46 (- subject-width branch)) harness state)))
 
 (defun bndos-task--history-parts (width)
-  (let ((widths (bndos-task--column-widths width))
+  (let ((widths (bndos-task--column-widths width t))
         (sessions (sort (copy-sequence bndos-task--view-sessions)
                         (lambda (a b)
                           (string> (plist-get a :updated_at) (plist-get b :updated_at))))))
@@ -990,15 +991,17 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                             (bndos-task--view-project project (cdr (assoc project groups))
                                                      (cdr (assoc project sessions)) widths)))
      (when standalone
-       (let ((folded (bndos-task--folded-p 'bndos-sessions nil nil nil)))
+       (let ((folded (bndos-task--folded-p 'bndos-sessions nil nil nil))
+             (session-widths (bndos-task--column-widths width t)))
          (list (cons 'standalone
                      (vui-fragment
                       (bndos-task--section-heading 1 'bndos-sessions nil folded "  Standalone sessions"
                                                   'bndos-task-view-heading)
                       (vui-newline)
                       (unless folded
-                        (vui-fragment (bndos-task--view-column-headings widths)
-                                      (mapcar (lambda (session) (bndos-task--view-session session widths))
+                        (vui-fragment (bndos-task--view-column-headings session-widths)
+                                      (mapcar (lambda (session)
+                                                (bndos-task--view-session session session-widths))
                                               standalone))))))))
      (unless (or rows bndos-task--visible-sessions
                  (seq-some (lambda (project)
