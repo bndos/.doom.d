@@ -69,19 +69,29 @@
   (list "--disable" "--silent" "--show-error" "--noproxy" "*" "--connect-timeout" "3"
         "--config" "-" "--request" method "--url" (bndos-task-api--url path)))
 
+(define-error 'bndos-task-api-children-running "Child sessions are running" 'user-error)
+
 (defun bndos-task-api--decode (raw status &optional native)
   (unless (and (equal status 0) (string-match "\n\\([0-9][0-9][0-9]\\)\\'" raw))
     (user-error "Scindo request failed to reach the manager (curl %s)" status))
   (let* ((code (string-to-number (match-string 1 raw)))
          (body (substring raw 0 (match-beginning 0)))
-         (value (unless (string-empty-p body)
-                  (cond ((and (eq native 'ndjson) (<= 200 code 299))
-                         (mapcar (lambda (line) (json-parse-string line :object-type 'plist))
-                                 (split-string body "\n" t)))
-                        ((eq native t) (json-parse-string body :null-object nil))
-                        (t (json-parse-string body :object-type 'plist :array-type 'list
-                                              :null-object nil :false-object nil))))))
-    (unless (<= 200 code 299)
+         (success (<= 200 code 299))
+         (value
+          (unless (string-empty-p body)
+            (condition-case err
+                (cond ((and (eq native 'ndjson) success)
+                       (mapcar (lambda (line) (json-parse-string line :object-type 'plist))
+                               (split-string body "\n" t)))
+                      ((eq native t) (json-parse-string body :null-object nil))
+                      (t (json-parse-string body :object-type 'plist :array-type 'list
+                                            :null-object nil :false-object nil)))
+              (json-parse-error (when success (signal (car err) (cdr err))))))))
+    (unless success
+      (when (and (= code 409)
+                 (equal (if (hash-table-p value) (gethash "code" value) (plist-get value :code))
+                        "children_running"))
+        (signal 'bndos-task-api-children-running nil))
       (user-error "Scindo HTTP %d: %s" code (or (if (eq native t) (and (hash-table-p value) (gethash "error" value))
                                 (plist-get value :error)) body)))
     value))
@@ -118,9 +128,10 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
   (bndos-task-api-request "POST" "/v1/projects/operations"
                           (append (list :action action :repo repo) fields)))
 
-(defun bndos-task-api-review (repo operation &optional pr native)
+(defun bndos-task-api-review (repo operation &optional pr native callback)
   (bndos-task-api-request "POST" "/v1/projects/review"
-                          (list :repo repo :pr pr :operation operation) :native native))
+                          (list :repo repo :pr pr :operation operation)
+                          :native native :callback callback))
 
 (defun bndos-task-api-segment (value)
   (url-hexify-string value))

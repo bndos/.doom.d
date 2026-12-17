@@ -76,12 +76,35 @@ days stopped, or legacy import status. The preview lists the exact sessions
 selected by the daemon. Press =a= to confirm those sessions. If the daemon
 reports that the selection changed, run the preview again.
 
+** Models, helpers, and forks
+
+From *Session* (=L=), press =m= to save a model for the selected
+conversation. Emacs reports when the harness will apply it on resume.
+Use =M= to send a single prompt with a model override. Later turns use
+the saved model.
+
+Press =h= to spawn a helper or =p= to ask a reviewer. Choose a harness,
+model, and fresh or read-parent context. For a task reviewer, Scindo
+uses the task's pinned diff. Read-parent context gives a compatible
+harness access to the parent conversation. Press =f= to fork the latest
+settled conversation, or invoke =bndos-task-session-fork= with a
+prefix argument to choose a completed turn.
+
+Linked sessions appear under their parent on the dashboard. Each row
+has its own lifecycle controls and opens its own agent shell with =v=.
+If a parent has running children, stopping it or moving it to Trash
+offers a choice to keep or stop those children. A linked task row also opens the parent task's review with =RET=.
+Task reviewers publish line-anchored threads to the existing review.
+Their harness, model, and finding state appear beside each thread. A
+rerun updates matching thread IDs and labels withdrawn findings.
+
 ** Stack actions
 
 Press =K= on a task row to open *Stack*. Retarget, reorder, insert, remove
 layer, restack, switch branch, rename, split, and fold open a preview with
-the daemon's branch moves, checkout paths, and ordered Git commands. Use
-the up and down arrows in *Stack* to move the selected layer within its
+a summary of the change, parent moves, checkout paths relative to the project,
+and subjects of commits selected for replay. Expand *Commands* to see the
+ordered Git commands and their environment. Use the up and down arrows in *Stack* to move the selected layer within its
 stack. If a layer has multiple children, choose the child to move past.
 
 Press =a= in the preview to confirm and apply. The buffer shows the request

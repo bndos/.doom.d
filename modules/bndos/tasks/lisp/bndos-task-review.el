@@ -37,6 +37,8 @@
 (defvar +workspaces-on-switch-project-behavior)
 (defvar bndos-task-review--opening nil)
 (defvar-local bndos-task-review--revision nil)
+(defvar-local bndos-task-review--findings-timer nil)
+(defvar-local bndos-task-review--findings-request nil)
 (defvar-local bndos-task-review--ai nil)
 
 (defconst bndos-task-review-scopes
@@ -263,6 +265,9 @@ workspaces this only registers the project with Projectile."
         (if (derived-mode-p 'diff-review-mode) (revert-buffer t t t) (diff-review-mode))
         (setq default-directory worktree)
         (rename-buffer (format "review: %s" (plist-get record :branch)) t))
+      (when (seq-some (lambda (child) (equal (plist-get child :role) "reviewer"))
+                      (bndos-task-get record :scindo :children))
+        (bndos-task-review-watch-findings key))
       (when own (bndos-review-workspace-claim buffer own))
       (when select
         (switch-to-buffer buffer)
@@ -325,6 +330,57 @@ workspaces this only registers the project with Projectile."
 (defun bndos-task-review--reload (key)
   (when-let* ((buffer (bndos-task-review-buffer key)))
     (with-current-buffer buffer (revert-buffer t t t))))
+
+(defun bndos-task-review--poll-findings (buffer)
+  (when (and (buffer-live-p buffer) (get-buffer-window buffer t))
+    (with-current-buffer buffer
+      (when (and bndos-task-review-key (not bndos-task-review--findings-request)
+                 (not (buffer-modified-p)))
+        (let ((key bndos-task-review-key)
+              (row (bndos-task-store-peek bndos-task-review-key))
+              (request (list 'findings)))
+          (setq bndos-task-review--findings-request request)
+          ;; The local review read reconciles completed reviewer runs. Watching
+          ;; the file alone cannot publish a run that has yet to be reconciled.
+          (bndos-task-api-review
+           (plist-get row :repo) (list :action "local" :branch (plist-get row :branch)) nil t
+           (lambda (response problem)
+             (when (buffer-live-p buffer)
+               (with-current-buffer buffer
+                 (when (eq request bndos-task-review--findings-request)
+                   (setq bndos-task-review--findings-request nil)
+                   (when (and (not problem) (equal key bndos-task-review-key)
+                              (not (buffer-modified-p))
+                              (not (equal (gethash "revision" response) bndos-task-review--revision)))
+                     (revert-buffer t t t))))))))))))
+
+(defun bndos-task-review--stop-findings-watch ()
+  (when (timerp bndos-task-review--findings-timer)
+    (cancel-timer bndos-task-review--findings-timer))
+  (setq bndos-task-review--findings-timer nil bndos-task-review--findings-request nil))
+
+(defun bndos-task-review-watch-findings (key)
+  "Refresh an open task review as Scindo publishes its findings."
+  (when-let* ((buffer (bndos-task-review-buffer key)))
+    (with-current-buffer buffer
+      (unless bndos-task-review--findings-timer
+        (add-hook 'kill-buffer-hook #'bndos-task-review--stop-findings-watch nil t)
+        (add-hook 'change-major-mode-hook #'bndos-task-review--stop-findings-watch nil t)
+        (setq bndos-task-review--findings-timer
+              (run-at-time 1 5 #'bndos-task-review--poll-findings buffer))))))
+
+(defun bndos-task-review-follow-linked (sessions)
+  "Watch open task reviews with a reviewer in SESSIONS."
+  (let ((parents (cl-loop for session in sessions
+                          when (equal (plist-get session :role) "reviewer")
+                          collect (plist-get session :parent_session_id))))
+    (when parents
+      (dolist (buffer (buffer-list))
+        (with-current-buffer buffer
+          (when (and (derived-mode-p 'diff-review-mode) bndos-task-review-key
+                     (member (plist-get (bndos-task-store-peek bndos-task-review-key) :session_id)
+                             parents))
+            (bndos-task-review-watch-findings bndos-task-review-key)))))))
 
 (add-hook 'bndos-task-store-review-changed-hook #'bndos-task-review--reload)
 
@@ -540,10 +596,19 @@ workspaces this only registers the project with Projectile."
   "A task thread's mark and kind (`diff-review-thread-label-function')."
   (when (bndos-task-review--review)
     (let* ((thread (bndos-task-thread-from-comment comment))
-           (kind (plist-get thread :kind)))
+           (kind (plist-get thread :kind))
+           (reviewer (gethash "reviewer" comment)))
       (string-join (delq nil (list (and (member (plist-get thread :id)
                                                 (bndos-task-review--in-review bndos-task-review--marked))
                                         (propertize "[marked]" 'face 'bold))
+                                   (when (hash-table-p reviewer)
+                                     (propertize
+                                      (string-join
+                                       (delq nil (list "Reviewer" (gethash "harness" reviewer)
+                                                       (gethash "model" reviewer)
+                                                       (gethash "reviewer_state" comment)))
+                                       " · ")
+                                      'face 'shadow))
                                    (and (not (member kind '("comment" nil))) (propertize kind 'face 'shadow))))
                    " "))))
 
