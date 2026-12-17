@@ -262,6 +262,31 @@
           (when (buffer-live-p dash) (kill-buffer dash)))))))
 
 
+(ert-deftest bndos-scindo-dashboard-opens-before-manager-credential-exists ()
+  (bndos-test-with-repo repo
+    (let ((default-directory repo)
+          (private-state bndos-task-service-state-directory)
+          (bndos-task-service-state-directory (expand-file-name "missing-state" repo))
+          dash)
+      (unwind-protect
+          (save-window-excursion
+            (setq dash (bndos/task-dashboard))
+            (should (bndos-proc-wait
+                     (lambda ()
+                       (with-current-buffer dash
+                         (and bndos-task--problem
+                              (string-prefix-p "Scindo credential unavailable" bndos-task--problem))))
+                     10))
+            (setq bndos-task-service-state-directory private-state)
+            (with-current-buffer dash (bndos/task-dashboard-refresh))
+            (should (bndos-proc-wait
+                     (lambda ()
+                       (with-current-buffer dash
+                         (and (hash-table-p bndos-task--view-source) (not bndos-task--problem))))
+                     10)))
+        (bndos-task-watch-mode -1)
+        (when (buffer-live-p dash) (kill-buffer dash))))))
+
 (ert-deftest bndos-scindo-import-legacy-copy ()
   (bndos-test-with-repo repo
     (let* ((worktree (bndos-test-worktree repo "legacy" "main"))

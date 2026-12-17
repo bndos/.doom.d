@@ -101,7 +101,14 @@
 With CALLBACK, call it asynchronously with (VALUE ERROR)."
   (let ((args (append (bndos-task-api--args method path)
                       '("--max-time" "45" "--write-out" "\n%{http_code}")))
-        (input (bndos-task-api--input body headers))
+        (input (condition-case nil
+                   (bndos-task-api--input body headers)
+                 (file-error
+                  (let ((problem "Scindo credential unavailable. Check that the manager is running."))
+                    (if callback
+                        (cl-return-from bndos-task-api-request
+                          (run-at-time 0 nil callback nil problem))
+                      (user-error "%s" problem))))))
         (default-directory temporary-file-directory))
     (if callback
         (let (value problem)
