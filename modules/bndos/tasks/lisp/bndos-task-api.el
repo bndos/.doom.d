@@ -77,6 +77,13 @@
 (defconst bndos-task-api--async-timeout 45
   "Maximum seconds for a Scindo request running in the background.")
 
+(defun bndos-task-api--check-timeout (status method)
+  (when (equal status 28)
+    (user-error "%s"
+                (if (equal method "GET")
+                    "Session manager timed out. Try again when it responds."
+                  "Session manager timed out. Refresh to check whether the action completed."))))
+
 (defconst bndos-task-api-outdated-message
   "Session manager is outdated. Update Scindo and restart its service.")
 
@@ -172,9 +179,10 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
              "curl" args :stdin input
              :callback (lambda (result)
                          (condition-case err
-                             (setq value (bndos-task-api--decode (plist-get result :stdout)
-                                                                 (plist-get result :exit) native
-                                                                 (unless probe path) manager))
+                             (let ((status (plist-get result :exit)))
+                               (bndos-task-api--check-timeout status method)
+                               (setq value (bndos-task-api--decode (plist-get result :stdout) status
+                                                                   native (unless probe path) manager)))
                            (error (setq problem (error-message-string err))))
                          (funcall callback value problem)))))
       (with-temp-buffer
@@ -183,11 +191,7 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
                (coding-system-for-read 'utf-8-unix)
                (status (apply #'call-process-region (point-min) (point-max)
                               "curl" t '(t nil) nil args)))
-          (when (equal status 28)
-            (user-error "%s"
-                        (if (equal method "GET")
-                            "Session manager timed out. Try again when it responds."
-                          "Session manager timed out. Refresh to check whether the action completed.")))
+          (bndos-task-api--check-timeout status method)
           (bndos-task-api--decode (buffer-string) status native (unless probe path) manager))))))
 
 (defun bndos-task-api-check-version ()
