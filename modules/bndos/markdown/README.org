@@ -16,3 +16,6 @@ Math previews use the bundled MathJax JavaScript through Node.js on Emacs's
 =exec-path=, with SVG support in graphical frames. Diagram rendering is off.
 Doom's =:lang markdown= still provides =markdown-preview= (local leader =p=)
 and =markdown-mode= for other packages. The xwidget live preview was removed.
+
+Code fences use installed language grammars or conventional fontification
+where available. Redisplay skips installation prompts for optional grammars.

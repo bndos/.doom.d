@@ -9,9 +9,6 @@
 (defvar bndos-ein-lsp-temp-dir (file-name-concat temporary-file-directory "ein-lsp/")
   "Where Python cell buffers get backing files so language servers can attach.")
 
-(defvar bndos-ein-preview-window-width 0.8
-  "Frame-width fraction of the `bndos/ein-toggle-markdown-preview' window.")
-
 (map! :leader
       :prefix ("j" . "jupyter")
       "r" #'bndos/ein-start-jupyter
@@ -46,27 +43,12 @@
   (add-hook 'python-mode-hook #'bndos-ein-python-cell-setup-h)
   (advice-add #'kill-buffer--possibly-save :before-until #'bndos-ein-kill-cell-without-saving-a)
 
+  (add-hook 'ein:notebook-mode-hook #'bndos-ein-markdown-setup-h)
   (map! :map ein:notebook-mode-map
-        "C-c C-v" #'bndos/ein-toggle-markdown-preview
-        "C-c C-l" #'bndos/ein-render-markdown
-        "M-RET"   #'bndos/ein-run-cell-and-next
-        "RET"     #'bndos/ein-notebook-ret
-        :nvi "C-c C-v" #'bndos/ein-toggle-markdown-preview
-        :nvi "C-c C-l" #'bndos/ein-render-markdown
-        :nvi "M-RET"   #'bndos/ein-run-cell-and-next
-        :n "RET"        #'bndos/ein-notebook-ret
-        :n "SPC"        #'bndos/ein-execute-or-render-cell
-        :n "S-<return>" #'ein:worksheet-execute-cell
+        "M-RET"      #'bndos/ein-run-cell-and-next
+        :nvi "M-RET" #'bndos/ein-run-cell-and-next
+        :n "RET"        #'ein:worksheet-goto-next-input
+        :n "SPC"        #'ein:worksheet-execute-cell-and-goto-next
+        :n "S-<return>" #'ein:worksheet-execute-cell-and-goto-next
         :n "]c"         #'ein:worksheet-goto-next-input
         :n "[c"         #'ein:worksheet-goto-prev-input))
-
-(after! ein-markdown-mode
-  (map! :map ein:markdown-mode-map
-        "C-c C-v" #'bndos/ein-toggle-markdown-preview
-        "C-c C-l" #'bndos/ein-render-markdown
-        "M-RET"   #'bndos/ein-run-cell-and-next
-        "RET"     nil
-        :nvi "C-c C-v" #'bndos/ein-toggle-markdown-preview
-        :nvi "C-c C-l" #'bndos/ein-render-markdown
-        :nvi "M-RET"   #'bndos/ein-run-cell-and-next
-        :n "RET" #'bndos/markdown-edit-at-point))
