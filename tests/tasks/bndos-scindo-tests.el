@@ -24,6 +24,35 @@
                                   :base (or base (bndos-test-git repo "rev-parse" "main"))
                                   :branch branch :state state)))))
 
+(ert-deftest bndos-scindo-reattach-after-acp-transport-exits ()
+  (bndos-test-with-repo repo
+    (let* ((opened (bndos-task-api-request "POST" "/v1/sessions" (list :cwd repo :harness "stub")))
+           (id (plist-get opened :id))
+           old shell)
+      (unwind-protect
+          (save-window-excursion
+            (setq old (bndos-task-agent-attach id repo))
+            (should (bndos-proc-wait (lambda () (agent-shell-initialized-p :shell-buffer old)) 15))
+            (with-current-buffer old
+              (agent-shell-insert :text "Unsent draft" :shell-buffer old)
+              (should (equal (string-trim (or (agent-shell--input) "")) "Unsent draft"))
+              (delete-process (map-nested-elt (agent-shell--state) '(:client :process))))
+            (setq shell (bndos-task-agent-attach id repo))
+            (should-not (eq shell old))
+            (should (bndos-proc-wait (lambda () (agent-shell-initialized-p :shell-buffer shell)) 15))
+            (with-current-buffer shell
+              (should (equal (string-trim (or (agent-shell--input) "")) "Unsent draft")))
+            (should (equal id (agent-shell-session-id :shell-buffer shell)))
+            (switch-to-buffer shell)
+            (goto-char (point-max))
+            (call-interactively #'agent-shell-submit)
+            (should (bndos-proc-wait
+                     (lambda () (with-current-buffer shell
+                                  (string-match-p "Echo:[[:space:]]+Unsent draft" (buffer-string))))
+                     15)))
+        (dolist (buffer (list old shell))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
+
 (ert-deftest bndos-scindo-workflow ()
   (should-not (executable-find "bndos-task"))
   (should-not (executable-find "hydra-acp"))
@@ -241,6 +270,104 @@
           (bndos-task-watch-mode -1)
           (when (buffer-live-p dash) (kill-buffer dash)))))))
 
+(ert-deftest bndos-scindo-dashboard-registers-without-waiting ()
+  (bndos-test-with-repo repo
+    (let ((default-directory repo)
+          (request (symbol-function 'bndos-task-api-request))
+          registration dash)
+      (cl-letf (((symbol-function 'bndos-task-api-request)
+                 (lambda (method path &optional body &rest options)
+                   (when (equal (plist-get body :action) "register")
+                     (should (plist-get options :callback))
+                     (setq registration t))
+                   (apply request method path body options))))
+        (unwind-protect
+            (save-window-excursion
+              (setq dash (bndos/task-dashboard))
+              (should registration)
+              (should (bndos-proc-wait
+                       (lambda () (member repo (bndos-task-known-projects))) 10)))
+          (bndos-task-watch-mode -1)
+          (when (buffer-live-p dash) (kill-buffer dash)))))))
+
+
+(ert-deftest bndos-scindo-dashboard-opens-before-manager-credential-exists ()
+  (bndos-test-with-repo repo
+    (let ((default-directory repo)
+          (private-state bndos-task-service-state-directory)
+          (bndos-task-service-state-directory (expand-file-name "missing-state" repo))
+          dash)
+      (unwind-protect
+          (save-window-excursion
+            (setq dash (bndos/task-dashboard))
+            (should (bndos-proc-wait
+                     (lambda ()
+                       (with-current-buffer dash
+                         (and bndos-task--problem
+                              (string-prefix-p "Scindo credential unavailable" bndos-task--problem))))
+                     10))
+            (setq bndos-task-service-state-directory private-state)
+            (with-current-buffer dash (bndos/task-dashboard-refresh))
+            (should (bndos-proc-wait
+                     (lambda ()
+                       (with-current-buffer dash
+                         (and (hash-table-p bndos-task--view-source) (not bndos-task--problem))))
+                     10)))
+        (bndos-task-watch-mode -1)
+        (when (buffer-live-p dash) (kill-buffer dash))))))
+
+(ert-deftest bndos-scindo-dashboard-updates-after-a-command-quits ()
+  (bndos-test-with-repo repo
+    (let ((default-directory repo)
+          dash)
+      (unwind-protect
+          (save-window-excursion
+            (setq dash (bndos/task-dashboard))
+            (should (bndos-proc-wait
+                     (lambda () (with-current-buffer dash (hash-table-p bndos-task--view-source)))
+                     10))
+            (condition-case nil
+                (execute-kbd-macro (kbd "C-g"))
+              (quit nil))
+            (let ((task (bndos-test-scindo-start repo "after-quit")))
+              (should (bndos-proc-wait
+                       (lambda ()
+                         (with-current-buffer dash
+                           (bndos-task--heading-position (plist-get task :id))))
+                       10))))
+        (bndos-task-watch-mode -1)
+        (when (buffer-live-p dash) (kill-buffer dash))))))
+
+(ert-deftest bndos-scindo-dashboard-indicates-feed-loss-and-recovery ()
+  (bndos-test-with-repo repo
+    (let ((default-directory repo)
+          dash)
+      (unwind-protect
+          (save-window-excursion
+            (setq dash (bndos/task-dashboard))
+            (should (bndos-proc-wait
+                     (lambda ()
+                       (with-current-buffer dash
+                         (and (process-live-p bndos-task-watch--project-stream)
+                              (hash-table-p bndos-task--view-source))))
+                     10))
+            (with-current-buffer dash
+              (let ((stream bndos-task-watch--project-stream))
+                ;; A recent keepalive keeps an unchanged dashboard connected.
+                (bndos-task-api--expire-stream stream)
+                (should (process-live-p stream))
+                (process-put stream 'scindo-last-read
+                             (- (float-time) bndos-task-api--stream-timeout 1))
+                (bndos-task-api--expire-stream stream))
+              (should (equal bndos-task--problem "Reconnecting to Scindo…")))
+            (should (bndos-proc-wait
+                     (lambda ()
+                       (with-current-buffer dash
+                         (and (process-live-p bndos-task-watch--project-stream)
+                              (not bndos-task--problem))))
+                     10)))
+        (bndos-task-watch-mode -1)
+        (when (buffer-live-p dash) (kill-buffer dash))))))
 
 (ert-deftest bndos-scindo-import-legacy-copy ()
   (bndos-test-with-repo repo

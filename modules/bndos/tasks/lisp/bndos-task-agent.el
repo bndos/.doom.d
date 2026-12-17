@@ -53,8 +53,20 @@
 
 (defun bndos-task-agent-attach (id directory)
   "Attach to managed session ID in DIRECTORY, or return its existing buffer."
-  (or (and (buffer-live-p (gethash id bndos-task-agent--shells))
-           (gethash id bndos-task-agent--shells))
+  (let ((existing (gethash id bndos-task-agent--shells))
+        draft)
+    (when (buffer-live-p existing)
+      (with-current-buffer existing
+        (let ((transport (map-nested-elt (agent-shell--state) '(:client :process))))
+          (when (and (processp transport) (not (process-live-p transport)))
+            ;; A fresh client must do the ACP handshake again after Scindo
+            ;; closes the old bridge. Carry over input the user hasn't sent.
+            (setq draft (agent-shell--input))
+            (let ((shell-maker-prompt-before-killing-buffer nil))
+              (unless (kill-buffer existing)
+                (user-error "Reconnect cancelled")))))))
+    (if (buffer-live-p existing)
+        existing
       (let* ((default-directory (file-name-as-directory directory))
              (agent-shell-cwd-function (lambda () default-directory))
              (agent-shell-session-strategy 'new)
@@ -73,7 +85,8 @@
             (use-local-map (copy-keymap (current-local-map)))
             (keymap-local-set "C-c C-v" #'bndos/task-agent-canvas))
           (agent-shell-subscribe-to :shell-buffer buffer :event 'clean-up :on-event cleanup))
-        buffer)))
+        (when draft (bndos-task-agent-insert buffer draft))
+        buffer))))
 
 (defun bndos/task-agent-canvas ()
   "Open the canvas of the managed agent-shell in this buffer."

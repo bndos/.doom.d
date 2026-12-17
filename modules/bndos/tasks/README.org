@@ -53,6 +53,8 @@ when their working directory matches a registered checkout.
 On a task row, =RET= opens the review and =o= switches to its worktree.
 =v= opens agent-shell, =c= opens the session canvas, and =!= answers the
 selected session's harness permission in either dashboard.
+If the agent-shell connection closes, press =v= again to attach to the
+same session. Emacs carries over unsent input.
 In the earlier section, =w= restores an eligible checkout and =x= archives
 the task. =X= previews teardown from a live task row. Scindo requires
 merged PR evidence before removing a clean checkout and retains the branch.

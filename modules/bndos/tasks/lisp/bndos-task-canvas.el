@@ -227,10 +227,11 @@
   (let* ((component (gethash "component" entry))
          (content (gethash "content" component))
          (id (gethash "id" component))
+         (kind (gethash "kind" content))
          (question (gethash "question_id" entry))
          (answer (gethash "answer" entry))
          (detail
-          (pcase (gethash "kind" content)
+          (pcase kind
             ("approve_plan" (list :type "steps" :steps (bndos-task-canvas--steps (gethash "items" content))))
             ("accept_diff" (list :type "text" :text (gethash "patch" content)))
             ("select_rows"
@@ -243,10 +244,18 @@
                           (when detail (append (list :id (concat id ".detail")) detail))
                           (when answer
                             (list :id (concat id ".answer") :type "text" :face "muted"
-                                  :text (concat "Answered: " (json-serialize answer))))))
+                                  :text (concat "Answered: "
+                                                (pcase (cons kind answer)
+                                                  ('("confirm" . t) "Yes")
+                                                  ('("confirm" . :false) "No")
+                                                  ('("approve_plan" . t) "Approved")
+                                                  ('("accept_diff" . t) "Accepted")
+                                                  ((or '("approve_plan" . :false)
+                                                       '("accept_diff" . :false)) "Declined")
+                                                  (_ (json-serialize answer))))))))
           :actions
           (when (and (not answer)
-                     (member (gethash "kind" content)
+                     (member kind
                              '("confirm" "choice" "form" "rank" "approve_plan" "accept_diff" "select_rows")))
             (list (list :label "Answer" :prompt question :help "Answer through Scindo"))))))
 
