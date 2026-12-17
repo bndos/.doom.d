@@ -17,6 +17,12 @@
       :localleader
       "p" #'markdown-preview)
 
+;; The same native heading faces are used in files and projected cells.
+(custom-set-faces!
+  '(markdown-ts-heading-1 :height 1.45)
+  '(markdown-ts-heading-2 :height 1.25)
+  '(markdown-ts-heading-3 :height 1.12))
+
 (defvar treesit-auto-install-grammar)
 
 ;; Fenced languages may have their own Tree-sitter major modes.  Fontification

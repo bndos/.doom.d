@@ -38,6 +38,11 @@
 (after! ein-query
   (advice-add #'ein:query-prepare-header :around #'bndos-ein-add-auth-header-a))
 
+(after! ein-cell
+  (custom-set-faces!
+    '(ein:basecell-input-prompt-face :inherit font-lock-keyword-face :weight bold)
+    '(ein:basecell-input-area-face :inherit default :extend t)))
+
 (after! ein-notebook
   (add-hook 'ein:notebook-mode-hook #'bndos-ein-notebook-evil-h)
   (add-hook 'python-mode-hook #'bndos-ein-python-cell-setup-h)

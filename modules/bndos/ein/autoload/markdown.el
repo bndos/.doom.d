@@ -3,6 +3,7 @@
 (require 'cl-lib)
 (require 'ein-worksheet)
 (require 'markdown-ts-appear)
+(require 'markdown-ts-appear-mathjax)
 
 (declare-function bndos-markdown-enable-image-fontification-h "bndos/markdown/autoload/mode")
 (declare-function bndos-markdown-ensure-parsers "bndos/markdown/autoload/mode")
@@ -24,6 +25,42 @@
     help-echo priority)
   "Display properties safe to transfer from a scratch Markdown buffer.")
 
+(defun bndos-ein-markdown--formula-spans ()
+  "Return relative spans for math recognized by the file renderer."
+  (cl-loop for (kind beg end body-beg body-end)
+           in (markdown-ts-appear-mathjax--scan (point-min) (point-max))
+           for display = (not (eq kind 'inline))
+           collect (list (1- beg) (1- end)
+                         (append (list 'face 'markdown-ts-latex
+                                       'priority 2
+                                       'bndos-ein-markdown-formula
+                                       (cons (buffer-substring-no-properties body-beg body-end)
+                                             display))
+                                 (when display '(line-prefix "    "))))))
+
+(defun bndos-ein-markdown--preview-formula (overlay formula)
+  "Request FORMULA without blocking and update OVERLAY if it is still valid."
+  (when (and markdown-ts-appear-enable-math-preview
+             (get-buffer-window (current-buffer) t)
+             (display-images-p)
+             (markdown-ts-appear-mathjax--bundle))
+    (let* ((body (car formula))
+           (display (cdr formula))
+           (source (buffer-substring-no-properties (overlay-start overlay)
+                                                   (overlay-end overlay)))
+           (ready
+            (lambda (entry)
+              (when-let* ((buffer (overlay-buffer overlay)))
+                (with-current-buffer buffer
+                  (when (equal source (buffer-substring-no-properties
+                                       (overlay-start overlay) (overlay-end overlay)))
+                    (when-let* ((image (markdown-ts-appear-mathjax--image overlay entry)))
+                      (overlay-put overlay 'display image))))))))
+      (overlay-put overlay 'markdown-ts-appear-mathjax--key
+                   (markdown-ts-appear-mathjax--key body display))
+      (when-let* ((entry (markdown-ts-appear-mathjax-render body display ready)))
+        (funcall ready entry)))))
+
 (defun bndos-ein-markdown--spans (source directory width)
   "Render SOURCE in isolation and return its relative display spans."
   (with-temp-buffer
@@ -32,6 +69,7 @@
     ;; The scratch buffer has no editing point or redisplay lifecycle.
     (let ((markdown-ts-appear-auto-start nil)
           (markdown-ts-appear-enable-math-preview nil)
+          (markdown-ts-appear-table-zebra-stripe nil)
           (markdown-ts-appear-diagram-renderers nil))
       (delay-mode-hooks (markdown-ts-mode))
       (font-lock-mode 1)
@@ -61,7 +99,7 @@
                           (1- (overlay-end overlay))
                           (nreverse props))
                     spans))))
-        (nreverse spans)))))
+        (nconc (nreverse spans) (bndos-ein-markdown--formula-spans))))))
 
 (defun bndos-ein-markdown--clear (rendering)
   (mapc #'delete-overlay (bndos-ein-markdown--rendering-overlays rendering))
@@ -85,6 +123,8 @@
                           (overlay-put overlay 'bndos-ein-markdown t)
                           (while properties
                             (overlay-put overlay (pop properties) (pop properties)))
+                          (when-let* ((formula (overlay-get overlay 'bndos-ein-markdown-formula)))
+                            (bndos-ein-markdown--preview-formula overlay formula))
                           overlay)))
                     spans)))))
 
