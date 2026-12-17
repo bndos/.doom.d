@@ -4,6 +4,9 @@
 Need to run copilot-install-server in normal emacs instance so that emacs --daemon can be started.
 
 * Worktree tasks
+Install the Scindo session manager from this repository's releases with
+=M-x bndos/scindo-install=.
+
 =SPC g w w= opens the current project's tasks in its own buffer.
 =SPC g w W= opens the grouped dashboard for all projects.
 Use =L= for session lifecycle actions and =K= for stack plans and recovery.
