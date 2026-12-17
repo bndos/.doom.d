@@ -241,6 +241,26 @@
           (bndos-task-watch-mode -1)
           (when (buffer-live-p dash) (kill-buffer dash)))))))
 
+(ert-deftest bndos-scindo-dashboard-registers-without-waiting ()
+  (bndos-test-with-repo repo
+    (let ((default-directory repo)
+          (request (symbol-function 'bndos-task-api-request))
+          registration dash)
+      (cl-letf (((symbol-function 'bndos-task-api-request)
+                 (lambda (method path &optional body &rest options)
+                   (when (equal (plist-get body :action) "register")
+                     (should (plist-get options :callback))
+                     (setq registration t))
+                   (apply request method path body options))))
+        (unwind-protect
+            (save-window-excursion
+              (setq dash (bndos/task-dashboard))
+              (should registration)
+              (should (bndos-proc-wait
+                       (lambda () (member repo (bndos-task-known-projects))) 10)))
+          (bndos-task-watch-mode -1)
+          (when (buffer-live-p dash) (kill-buffer dash)))))))
+
 
 (ert-deftest bndos-scindo-import-legacy-copy ()
   (bndos-test-with-repo repo

@@ -1471,23 +1471,40 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (pop-to-buffer-same-window buffer)
     buffer))
 
+(defun bndos-task--register-dashboard-project (directory buffer)
+  "Register DIRECTORY without blocking input in dashboard BUFFER."
+  (bndos-task-api-request
+   "POST" "/v1/projects/operations"
+   (list :action "register" :repo (expand-file-name directory))
+   :callback
+   (lambda (_project problem)
+     (when (buffer-live-p buffer)
+       (with-current-buffer buffer
+         (if problem
+             (progn
+               (setq bndos-task--problem problem)
+               (bndos-task--schedule-view))
+           (bndos-task-dashboard-refresh)))))))
+
 ;;;###autoload
 (defun bndos/task-dashboard ()
   "Open the current project's task dashboard, or all projects outside a project."
   (interactive)
-  (let ((repo (bndos-task--current-repo)))
-    (dolist (directory (remove repo bndos-task-projects))
-      (bndos-task-remember-project directory))
-    (bndos-task--open-dashboard
-     (when repo (file-name-as-directory (plist-get (bndos-task-remember-project repo) :repo))))))
+  (if-let* ((repo (bndos-task--current-repo)))
+      (let ((buffer (bndos-task--open-dashboard (file-name-as-directory repo))))
+        (dolist (directory (cons repo (remove repo bndos-task-projects)))
+          (bndos-task--register-dashboard-project directory buffer))
+        buffer)
+    (bndos/task-dashboard-all)))
 
 ;;;###autoload
 (defun bndos/task-dashboard-all ()
   "Open the grouped dashboard for all projects."
   (interactive)
-  (dolist (directory bndos-task-projects)
-    (bndos-task-remember-project directory))
-  (bndos-task--open-dashboard))
+  (let ((buffer (bndos-task--open-dashboard)))
+    (dolist (directory bndos-task-projects)
+      (bndos-task--register-dashboard-project directory buffer))
+    buffer))
 
 (defun bndos-task--refresh-dashboard-buffers (repo)
   (dolist (buffer (list (get-buffer bndos-task-dashboard-buffer)
