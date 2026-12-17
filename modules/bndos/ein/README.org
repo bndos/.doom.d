@@ -13,6 +13,6 @@ remain under EIN's control. Renderings near the worksheet window are cached
 and checked against current cell text and bounds on redisplay.
 
 Notebook cells project the package's fontification, links, tables and local
-images. Animated previews and asynchronous MathJax SVGs run in standalone
-Markdown buffers. In a worksheet, math stays as source and link commands are
-available after entering the cell.
+images that Emacs can resolve. Worksheets display formatted math text.
+Standalone Markdown buffers display MathJax SVG previews. Link commands are
+available after entering a cell.

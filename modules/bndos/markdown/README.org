@@ -19,3 +19,5 @@ and =markdown-mode= for other packages. The xwidget live preview was removed.
 
 Code fences use installed language grammars or conventional fontification
 where available. Redisplay skips installation prompts for optional grammars.
+The header keeps the project path. Use Imenu for the heading index, which is
+built when requested.

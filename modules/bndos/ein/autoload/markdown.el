@@ -100,6 +100,30 @@
     (bndos-ein-markdown--project rendering beg)
     rendering))
 
+(defun bndos-ein-markdown--project-view (active appearance view old)
+  "Update projected cells in VIEW, leaving ACTIVE editable."
+  (let ((cache (make-hash-table :test #'eq)))
+    (dolist (cell (ein:worksheet-get-cells ein:%worksheet%))
+      (when (ein:markdowncell-p cell)
+        (let ((previous (and old (gethash cell old)))
+              (beg (ein:cell-input-pos-min cell))
+              (end (ein:cell-input-pos-max cell)))
+          (cond
+           ((eq cell active)
+            (when previous
+              (bndos-ein-markdown--clear previous)
+              (puthash cell previous cache)))
+           ((and beg end (< beg end)
+                 (or (null view) (and (< beg (cdr view)) (> end (car view)))))
+            (puthash cell (bndos-ein-markdown--render-cell beg end appearance previous)
+                     cache))))))
+    (when old
+      (maphash (lambda (cell rendering)
+                 (unless (gethash cell cache)
+                   (bndos-ein-markdown--clear rendering)))
+               old))
+    cache))
+
 (defun bndos-ein-markdown--refresh (position width &optional view defer)
   "Project inactive Markdown cells in VIEW with source showing at POSITION.
 VIEW is a buffer range, or nil to display the entire worksheet.
@@ -121,30 +145,19 @@ DEFER is the window to refresh after redisplay if its rendering is stale."
         ;; Compare ACTIVE by identity.  Cell objects refer back to the worksheet.
         (unless (and (eq active (car snapshot)) (equal key (cdr snapshot)))
           (if defer
-              (unless (timerp bndos-ein-markdown--timer)
-                (setq bndos-ein-markdown--timer
-                      (run-at-time 0 nil #'bndos-ein-markdown--refresh-window
-                                   defer (current-buffer))))
-            (let ((cache (make-hash-table :test #'eq)))
-              (dolist (cell (ein:worksheet-get-cells ein:%worksheet%))
-                (when (ein:markdowncell-p cell)
-                  (let ((previous (and old (gethash cell old)))
-                        (beg (ein:cell-input-pos-min cell))
-                        (end (ein:cell-input-pos-max cell)))
-                    (cond
-                     ((eq cell active)
-                      (when previous
-                        (bndos-ein-markdown--clear previous)
-                        (puthash cell previous cache)))
-                     ((and beg end (< beg end)
-                           (or (null view) (and (< beg (cdr view)) (> end (car view)))))
-                      (puthash cell (bndos-ein-markdown--render-cell beg end appearance previous)
-                               cache))))))
-              (when old
-                (maphash (lambda (cell rendering)
-                           (unless (gethash cell cache)
-                             (bndos-ein-markdown--clear rendering)))
-                         old))
+              (progn
+                ;; Reveal at point immediately.  Rebuilding the surrounding
+                ;; display can wait while the user is typing or scrolling.
+                (when-let* ((active) (old) (rendering (gethash active old)))
+                  (when (bndos-ein-markdown--rendering-overlays rendering)
+                    (bndos-ein-markdown--clear rendering)
+                    (with-current-buffer base
+                      (setq bndos-ein-markdown--snapshot nil))))
+                (unless (timerp bndos-ein-markdown--timer)
+                  (setq bndos-ein-markdown--timer
+                        (run-with-idle-timer 0.05 nil #'bndos-ein-markdown--refresh-window
+                                             defer (current-buffer)))))
+            (let ((cache (bndos-ein-markdown--project-view active appearance view old)))
               (with-current-buffer base
                 (setq bndos-ein-markdown--cache cache
                       bndos-ein-markdown--snapshot (cons active key))))))))))
@@ -157,12 +170,13 @@ DEFER is the window to refresh after redisplay if its rendering is stale."
                    (widen)
                    ;; Include room for automatic scrolling on this redisplay.
                    (goto-char (window-start window))
-                   (forward-line (* 2 height))
-                   (unless (<= (window-start window) position (point))
-                     (goto-char position)
-                     (forward-line height))
+                   (let ((lines (+ height (/ height 4))))
+                     (forward-line lines)
+                     (unless (<= (window-start window) position (point))
+                       (goto-char position)
+                       (forward-line (/ height 2))))
                    (let ((end (point)))
-                     (forward-line (* -3 height))
+                     (forward-line (- (+ height (/ height 2))))
                      (cons (point) end))))))
     (bndos-ein-markdown--refresh
      position (max 1 (window-max-chars-per-line window 'markdown-ts-appear-table))
@@ -182,7 +196,7 @@ DEFER is the window to refresh after redisplay if its rendering is stale."
 
 (defun bndos-ein-markdown--post-command ()
   (when (eq (window-buffer (selected-window)) (current-buffer))
-    (bndos-ein-markdown--refresh-view (selected-window))))
+    (bndos-ein-markdown--refresh-view (selected-window) (selected-window))))
 
 (defun bndos-ein-markdown--teardown ()
   (when (timerp bndos-ein-markdown--timer)
