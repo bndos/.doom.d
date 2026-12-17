@@ -150,11 +150,18 @@
           (when (bndos-scindo--loaded-p name)
             (bndos-scindo--run "launchctl" "bootout" (bndos-scindo--launchd-target name)))
         (bndos-scindo--run "systemctl" "--user" "stop" name)))
-    (unless (bndos-scindo--port-free-p)
-      (user-error "Scindo port 7358 is still occupied"))
+    (let ((free (bndos-scindo--port-free-p)))
+      ;; A supervisor can return before the old process closes its socket.
+      (when (and (not free) (or legacy-loaded (plist-get service :installed)))
+        (sleep-for 1)
+        (setq free (bndos-scindo--port-free-p)))
+      (unless free (user-error "Scindo port 7358 is still occupied")))
     (rename-file staged binary t)
     (unless (plist-get (bndos-scindo--service binary "install" "--listen" "127.0.0.1:7358") :active)
-      (user-error "Scindo was installed but the service is inactive. Check M-x bndos/scindo-status"))))
+      ;; launchd can report a newly bootstrapped job before it starts.
+      (sleep-for 1)
+      (unless (plist-get (bndos-scindo--service binary "status") :active)
+        (user-error "Scindo was installed but the service is inactive. Check M-x bndos/scindo-status")))))
 
 ;;;###autoload
 (defun bndos/scindo-install ()
