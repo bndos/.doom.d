@@ -393,7 +393,10 @@
            (pane-state (state)
              (bndos-proc-wait (lambda ()
                                (equal (buffer-local-value 'bndos-task-canvas--state canvas) state)) 20)))
-        (skip-unless (gethash "state" (request "GET" "/canvases")))
+        (let ((supported (gethash "state" (request "GET" "/canvases"))))
+          (if (getenv "BNDOS_REQUIRE_CANVAS_SETTLEMENT")
+              (should supported)
+            (skip-unless supported)))
         (unwind-protect
             (progn
               (setq canvas (bndos-task-canvas-buffer (plist-get session :id) session))
