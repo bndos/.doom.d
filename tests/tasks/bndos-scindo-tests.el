@@ -24,6 +24,35 @@
                                   :base (or base (bndos-test-git repo "rev-parse" "main"))
                                   :branch branch :state state)))))
 
+(ert-deftest bndos-scindo-reattach-after-acp-transport-exits ()
+  (bndos-test-with-repo repo
+    (let* ((opened (bndos-task-api-request "POST" "/v1/sessions" (list :cwd repo :harness "stub")))
+           (id (plist-get opened :id))
+           old shell)
+      (unwind-protect
+          (save-window-excursion
+            (setq old (bndos-task-agent-attach id repo))
+            (should (bndos-proc-wait (lambda () (agent-shell-initialized-p :shell-buffer old)) 15))
+            (with-current-buffer old
+              (agent-shell-insert :text "Unsent draft" :shell-buffer old)
+              (should (equal (string-trim (or (agent-shell--input) "")) "Unsent draft"))
+              (delete-process (map-nested-elt (agent-shell--state) '(:client :process))))
+            (setq shell (bndos-task-agent-attach id repo))
+            (should-not (eq shell old))
+            (should (bndos-proc-wait (lambda () (agent-shell-initialized-p :shell-buffer shell)) 15))
+            (with-current-buffer shell
+              (should (equal (string-trim (or (agent-shell--input) "")) "Unsent draft")))
+            (should (equal id (agent-shell-session-id :shell-buffer shell)))
+            (switch-to-buffer shell)
+            (goto-char (point-max))
+            (call-interactively #'agent-shell-submit)
+            (should (bndos-proc-wait
+                     (lambda () (with-current-buffer shell
+                                  (string-match-p "Echo:[[:space:]]+Unsent draft" (buffer-string))))
+                     15)))
+        (dolist (buffer (list old shell))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
+
 (ert-deftest bndos-scindo-workflow ()
   (should-not (executable-find "bndos-task"))
   (should-not (executable-find "hydra-acp"))
