@@ -66,11 +66,15 @@
   (with-temp-buffer
     (setq default-directory directory)
     (insert source)
-    ;; The scratch buffer has no editing point or redisplay lifecycle.
-    (let ((markdown-ts-appear-auto-start nil)
+    ;; Native ATX heading fontification excludes the node's final newline.
+    ;; Give it the same terminator as the worksheet, but project only SOURCE.
+    (let ((source-end (point))
+          (markdown-ts-appear-auto-start nil)
           (markdown-ts-appear-enable-math-preview nil)
           (markdown-ts-appear-table-zebra-stripe nil)
           (markdown-ts-appear-diagram-renderers nil))
+      (unless (bolp)
+        (insert "\n"))
       (delay-mode-hooks (markdown-ts-mode))
       (font-lock-mode 1)
       (bndos-markdown-enable-image-fontification-h)
@@ -83,20 +87,20 @@
         ;; properties change in the middle of its source.
         (dolist (property bndos-ein-markdown--properties)
           (let ((pos (point-min)))
-            (while (< pos (point-max))
-              (let ((end (next-single-property-change pos property nil (point-max))))
+            (while (< pos source-end)
+              (let ((end (next-single-property-change pos property nil source-end)))
                 (when-let* ((value (get-text-property pos property)))
                   (push (list (1- pos) (1- end) (list property value)) spans))
                 (setq pos end)))))
-        (dolist (overlay (overlays-in (point-min) (point-max)))
+        (dolist (overlay (overlays-in (point-min) source-end))
           (let (props)
             (dolist (property bndos-ein-markdown--properties)
               (when-let* ((value (overlay-get overlay property)))
                 (push property props)
                 (push value props)))
-            (when props
+            (when (and props (< (overlay-start overlay) source-end))
               (push (list (1- (overlay-start overlay))
-                          (1- (overlay-end overlay))
+                          (1- (min (overlay-end overlay) source-end))
                           (nreverse props))
                     spans))))
         (nconc (nreverse spans) (bndos-ein-markdown--formula-spans))))))

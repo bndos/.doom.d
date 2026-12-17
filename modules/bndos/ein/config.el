@@ -39,9 +39,10 @@
   (advice-add #'ein:query-prepare-header :around #'bndos-ein-add-auth-header-a))
 
 (after! ein-cell
+  ;; The input overlay must leave foreground and font attributes to font-lock.
   (custom-set-faces!
     '(ein:basecell-input-prompt-face :inherit font-lock-keyword-face :weight bold)
-    '(ein:basecell-input-area-face :inherit default :extend t)))
+    '(ein:basecell-input-area-face :inherit nil :background unspecified :extend t)))
 
 (after! ein-notebook
   (add-hook 'ein:notebook-mode-hook #'bndos-ein-notebook-evil-h)
