@@ -26,11 +26,3 @@
             markdown-ts--fontify-non-ts-collect-faces)
   (let ((treesit-auto-install-grammar 'never))
     (apply fn args)))
-
-;; Rebuilding the entire Markdown heading index after each edit stalls
-;; redisplay in large files.  Keep the project breadcrumb and build the
-;; heading index on demand through Imenu.
-(defadvice! bndos-markdown-skip-breadcrumb-heading-index-a (fn &rest args)
-  :around #'breadcrumb--ipath-alist
-  (unless (derived-mode-p 'markdown-ts-mode)
-    (apply fn args)))

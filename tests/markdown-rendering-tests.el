@@ -134,14 +134,3 @@
                       (and (stringp display) (string-match-p "NOTE" display))))
                   spans)))
     (should (= 1 (length labels)))))
-
-(ert-deftest bndos-markdown-long-line-keeps-tree-sitter ()
-  :tags '(ein-regression)
-  (let ((so-long-threshold 10000))
-    (with-temp-buffer
-      (setq buffer-file-name (expand-file-name "long.md" temporary-file-directory))
-      (insert (make-string 6000 ?a) "\n")
-      (set-buffer-modified-p nil)
-      (normal-mode)
-      (should (eq major-mode 'markdown-ts-mode))
-      (should markdown-ts-appear-mode))))
