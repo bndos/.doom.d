@@ -19,11 +19,7 @@
 ;;;###autoload
 (define-minor-mode bndos-ein-python-cell-mode
   "Keys for EIN Python cell buffers."
-  :keymap (define-keymap
-            "M-RET" #'bndos/ein-run-cell-and-next
-            "C-c C-l" (cmd! (user-error "C-c C-l is only for markdown cells")))
-  (when bndos-ein-python-cell-mode
-    (bndos-markdown-clear)))
+  :keymap (define-keymap "M-RET" #'bndos/ein-run-cell-and-next))
 
 ;;;###autoload
 (defun bndos-ein-python-cell-setup-h ()
@@ -75,23 +71,6 @@ The file only exists for language servers; the content belongs to the notebook."
 
 ;;; Locating cells and notebook buffers
 
-(defun bndos-ein--current-cell ()
-  (ignore-errors
-    (with-timeout (1 nil)
-      (ein:worksheet-get-current-cell :noerror t))))
-
-(defun bndos-ein--current-markdown-cell ()
-  (let ((cell (bndos-ein--current-cell)))
-    (and cell (ein:markdowncell-p cell) cell)))
-
-;;;###autoload
-(defun bndos-ein-markdown-context-p ()
-  "Non-nil in an EIN markdown edit buffer or on a markdown cell."
-  (cond ((bndos-ein-python-cell-buffer-p) nil)
-        ((eq major-mode 'ein:markdown-mode) t)
-        ((derived-mode-p 'python-mode) nil)
-        ((bndos-ein--current-markdown-cell) t)))
-
 (defun bndos-ein--notebook-name (&optional buffer)
   "Return the notebook buffer name that BUFFER (an edit or notebook buffer) belongs to."
   (let ((name (string-trim-left (buffer-name buffer))))
@@ -104,80 +83,6 @@ The file only exists for language servers; the content belongs to the notebook."
   (or (buffer-base-buffer)
       (when-let* ((name (bndos-ein--notebook-name)))
         (get-buffer name))))
-
-(defun bndos-ein--clear-sibling-cell-buffers ()
-  "Clear stale render overlays from Python cell buffers of this notebook."
-  (when-let* ((notebook (bndos-ein--notebook-name)))
-    (dolist (buffer (buffer-list))
-      (when (equal notebook (bndos-ein--notebook-name buffer))
-        (with-current-buffer buffer
-          (when (bndos-ein-python-cell-buffer-p)
-            (bndos-markdown-clear)))))))
-
-
-;;; Rendering
-
-(defun bndos-ein--edit-block-bounds ()
-  "Return (BEG . END) of the markdown block at point in an edit buffer."
-  (let ((beg (point-min))
-        (end (point-max)))
-    (save-excursion
-      (when (re-search-backward "^markdown:[ \t]*$" nil t)
-        (setq beg (min (point-max) (1+ (line-end-position))))))
-    (save-excursion
-      (when (re-search-forward "^\\(?:markdown:[ \t]*$\\|In \\[.*\\]:\\)" nil t)
-        (setq end (line-beginning-position))))
-    (cons beg end)))
-
-(defun bndos-ein--render-edit-block ()
-  "Render only the markdown block at point.
-Some edit buffers hold the whole notebook; rendering all of it would turn Python
-comments into headings."
-  (pcase-let ((`(,beg . ,end) (bndos-ein--edit-block-bounds)))
-    (when (< beg end)
-      (bndos-markdown-clear-previews beg end)
-      (bndos-markdown-render-style beg end)
-      (bndos-markdown-render-latex beg end))))
-
-(defun bndos-ein--render-cell (cell)
-  "Render CELL's input area in the current notebook buffer."
-  (let ((beg (ein:cell-input-pos-min cell))
-        (end (ein:cell-input-pos-max cell)))
-    (bndos-markdown-render-style beg end)
-    (message "Rendered %s formula previews" (bndos-markdown-render-latex beg end))))
-
-(defun bndos-ein--current-markdown-cell-or-error ()
-  (let ((cell (with-timeout (2 nil)
-                (ein:worksheet-get-current-cell :noerror t))))
-    (unless (and cell (ein:markdowncell-p cell))
-      (user-error "Not in a markdown cell"))
-    cell))
-
-;;;###autoload
-(defun bndos/ein-render-markdown ()
-  "Render the current markdown cell (styling and formulas).  Return the cell."
-  (interactive)
-  (bndos-markdown-clear-html)
-  (cond
-   ((bndos-ein-python-cell-buffer-p)
-    (bndos-markdown-clear)
-    (user-error "Not in a markdown cell"))
-   ;; Indirect markdown edit buffer: render here and in the notebook buffer.
-   ((and (eq major-mode 'ein:markdown-mode) (buffer-base-buffer))
-    (let ((cell (bndos-ein--current-markdown-cell-or-error))
-          (notebook (buffer-base-buffer)))
-      (bndos-ein--clear-sibling-cell-buffers)
-      (bndos-ein--render-edit-block)
-      (with-current-buffer notebook
-        (bndos-ein--render-cell cell))
-      cell))
-   ((derived-mode-p 'ein:markdown-mode 'markdown-mode)
-    (bndos/markdown-render))
-   (t
-    (let ((cell (bndos-ein--current-markdown-cell-or-error)))
-      (bndos-ein--render-cell cell)
-      cell))))
-
 
 ;;; Navigation
 
@@ -212,63 +117,14 @@ ewoc node, which can drift while an indirect edit buffer is rendering."
             (when-let* ((node (ein:worksheet-get-current-ewoc-node)))
               (ein:worksheet-goto-next-input node))))))))
 
+(defvar ein:%worksheet%)
+
 ;;;###autoload
 (defun bndos/ein-run-cell-and-next ()
-  "Render a markdown cell or execute a code cell, then go to the next input."
+  "Execute a code cell and advance, or advance from a Markdown cell."
   (interactive)
-  (cond ((bndos-ein-markdown-context-p)
-         ;; Capture the cell before rendering; point can move while rendering.
-         (let ((cell (bndos-ein--current-markdown-cell)))
-           (bndos/ein-render-markdown)
-           (bndos-ein-goto-next-input cell)))
-        ((bndos-ein-python-cell-buffer-p)
-         (call-interactively #'ein:worksheet-execute-cell)
-         (bndos-ein-goto-next-input))
-        ((bndos-ein-goto-next-input))))
-
-;;;###autoload
-(defun bndos/ein-execute-or-render-cell (ws cell &optional insert)
-  "Execute code CELL and go to the next one; render markdown CELL in place."
-  (interactive (list (ein:worksheet--get-ws-or-error)
-                     (ein:worksheet-get-current-cell)))
-  (if (ein:markdowncell-p cell)
-      (bndos/ein-render-markdown)
-    (ein:worksheet-execute-cell-and-goto-next ws cell insert)))
-
-;;;###autoload
-(defun bndos/ein-notebook-ret ()
-  "Reveal rendered markdown at point, or go to the next input."
-  (interactive)
-  (unless (bndos-markdown-clear-at-point)
-    (call-interactively #'ein:worksheet-goto-next-input)))
-
-
-;;; Side preview
-
-(defun bndos-ein--current-markdown-text ()
-  (if-let* ((cell (bndos-ein--current-markdown-cell)))
-      (ein:cell-get-text cell)
-    (when (derived-mode-p 'ein:markdown-mode)
-      (string-trim (buffer-substring-no-properties (point-min) (point-max))))))
-
-;;;###autoload
-(defun bndos/ein-toggle-markdown-preview ()
-  "Toggle a side window previewing the current markdown cell with rendered formulas."
-  (interactive)
-  (if-let* ((window (get-buffer-window "*ein-md-preview*")))
-      (delete-window window)
-    (let ((text (bndos-ein--current-markdown-text)))
-      (if (string-empty-p (or text ""))
-          (message "Not in a markdown cell")
-        (with-current-buffer (get-buffer-create "*ein-md-preview*")
-          (let ((inhibit-read-only t))
-            (erase-buffer)
-            (insert text)
-            (goto-char (point-min))
-            (markdown-mode)
-            (bndos-markdown-render-latex (point-min) (point-max))
-            (view-mode 1)))
-        (display-buffer "*ein-md-preview*"
-                        `((display-buffer-in-side-window)
-                          (side . right)
-                          (window-width . ,bndos-ein-preview-window-width)))))))
+  (if (and (bndos-ein-python-cell-buffer-p) (not ein:%worksheet%))
+      (progn
+        (call-interactively #'ein:worksheet-execute-cell)
+        (bndos-ein-goto-next-input))
+    (call-interactively #'ein:worksheet-execute-cell-and-goto-next)))

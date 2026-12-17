@@ -1,0 +1,22 @@
+#+title: Markdown
+
+Markdown files, including =README.md=, use Emacs 31.1's =markdown-ts-mode=
+with =markdown-ts-appear-mode=. Move point into an element to reveal its
+source. =M-x markdown-ts-appear-stop= pauses source reveal and
+=M-x markdown-ts-appear-start= resumes it.
+
+Run =doom sync= to install the pinned Lisp packages. On the first Markdown
+visit or notebook open, Emacs builds any missing Markdown grammars with Git
+and the system C compiler. The built-in =treesit-language-source-alist=
+recipes in Emacs 31.1 pin both grammars to tree-sitter-markdown v0.4.1
+(commit =413285231ce8fa8b11e7074bbe265b48aa7277f9=).
+=M-x markdown-ts-mode-install-parsers= can install them ahead of time.
+
+Math previews use the bundled MathJax JavaScript through Node.js on Emacs's
+=exec-path=, with SVG support in graphical frames. Diagram rendering is off.
+Doom's =:lang markdown= still provides =markdown-preview= (local leader =p=)
+and =markdown-mode= for other packages. The xwidget live preview was removed.
+
+Code fences use installed language grammars or conventional fontification
+where available. Redisplay skips installation prompts for optional grammars.
+Doom's So Long mode still protects files that exceed its long-line threshold.

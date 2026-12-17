@@ -104,7 +104,7 @@
        debug      ; dape
        git        ; magit, pr-review, consult-gh, code-review
        term       ; vterm, external terminal, compilation helpers
-       markdown   ; inline markdown/LaTeX rendering, xwidget preview
+       markdown   ; tree-sitter Markdown and MathJax
        ein        ; managed Jupyter server and notebook UX (needs markdown)
        org        ; org, babel, mermaid, export
        ai         ; copilot, gptel, agent-shell
