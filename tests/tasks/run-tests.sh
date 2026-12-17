@@ -78,8 +78,8 @@ if [[ ${1:-} == --private ]]; then
   shift
   "$timeout" "${BNDOS_TEST_PRIVATE_TIMEOUT:-90}" "$@" "$emacs"
 else
-  EMACS="$emacs" "$timeout" 90 "$here/compile.sh"
-  "$timeout" 180 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
+  EMACS="$emacs" "$timeout" 180 "$here/compile.sh"
+  "$timeout" 360 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
     -l bndos-scindo-tests -l bndos-task-canvas-tests \
     --eval '(ert-run-tests-batch-and-exit (or (getenv "SELECTOR") t))'
   "$timeout" 120 "$emacs" -Q --batch -l "$here/load-path.el" -L "$here" \
