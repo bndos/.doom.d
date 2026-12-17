@@ -14,7 +14,8 @@
     (write-region (concat (json-serialize data) "\n") nil
                   (expand-file-name name stress-root) t 'silent)))
 
-(defun stress-dashboard-frames ()
+(defun stress-open-dashboards (&optional graphical)
+  "Open a dashboard per project. With GRAPHICAL, give each its own frame."
   (let ((repos (json-parse-string
                 (with-temp-buffer
                   (insert-file-contents (expand-file-name "projects.json" stress-root))
@@ -22,20 +23,23 @@
                 :array-type 'list)))
     (cl-loop for repo in repos for i from 1
              collect
-             (let ((frame (make-frame (list (cons 'name (format "Stress project %d" i))
-                                           '(width . 120) '(height . 35)))))
+             (let ((frame (if graphical
+                              (make-frame (list (cons 'name (format "Stress project %d" i))
+                                                '(width . 120) '(height . 35)))
+                            (selected-frame))))
                (with-selected-frame frame
                  (switch-to-buffer (get-buffer-create (format "*Stress project %d*" i)))
                  (setq default-directory (file-name-as-directory repo))
                  (let ((default-directory (file-name-as-directory repo)))
                    (call-interactively #'bndos/task-dashboard))
-                 (list frame (current-buffer) (get-current-persp))))
+                 (list frame (current-buffer)
+                       (when (fboundp 'get-current-persp) (get-current-persp)))))
              into frames
              finally (setq stress-gui-frames frames)))
   (mapcar (lambda (entry)
             (list (frame-parameter (nth 0 entry) 'name)
                   (buffer-name (nth 1 entry))
-                  (safe-persp-name (nth 2 entry))))
+                  (when (nth 2 entry) (safe-persp-name (nth 2 entry)))))
           stress-gui-frames))
 
 (defun stress-resource-sample ()

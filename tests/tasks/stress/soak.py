@@ -1,4 +1,4 @@
-"""Track native process resources and confirm the same GUI survives the soak."""
+"""Track native process resources and confirm the same Emacs process survives the soak."""
 
 import pathlib
 import subprocess
@@ -7,7 +7,7 @@ import time
 
 root, client, socket, seconds = sys.argv[1:]
 root = pathlib.Path(root)
-pid = (root / "gui.pid").read_text().strip()
+pid = (root / "emacs.pid").read_text().strip()
 beginning = time.monotonic()
 deadline = beginning + int(seconds)
 with (root / "rss.tsv").open("a") as log:
@@ -16,7 +16,7 @@ with (root / "rss.tsv").open("a") as log:
         resources = subprocess.check_output(
             ["ps", "-p", pid, "-o", "time=,%cpu=,rss="], text=True, timeout=5,
         ).strip().split()
-        assert len(resources) == 3, f"GUI process {pid} disappeared"
+        assert len(resources) == 3, f"Emacs process {pid} disappeared"
         print(round(tick - beginning, 2), *resources, sep="\t", file=log, flush=True)
         if tick >= deadline:
             break
