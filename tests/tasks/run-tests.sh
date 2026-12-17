@@ -21,6 +21,7 @@ if (($# == 0)); then
   }
   trap finish_release EXIT
   trap 'exit 130' INT TERM
+  "$timeout" -k 5 20 "$python" "$here/stress/test_seed.py"
   EMACS="$emacs" "$timeout" -k 5 60 "$here/compile.sh"
   if [[ -n ${SELECTOR:-} ]]; then
     groups=(selected)

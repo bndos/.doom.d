@@ -31,13 +31,29 @@ def git(*args):
 
 def clone(entry):
     source, dest = entry
-    git("clone", "--quiet", "--local", "--no-hardlinks", "--", source, str(dest))
+    try:
+        pathlib.Path(source).stat()
+    except FileNotFoundError:
+        return None
+    try:
+        git("clone", "--quiet", "--local", "--no-hardlinks", "--", source, str(dest))
+    except subprocess.CalledProcessError:
+        # Registrations can outlive temporary workspaces, including during a backup.
+        try:
+            pathlib.Path(source).stat()
+        except FileNotFoundError:
+            return None
+        raise
     git("-C", str(dest), "remote", "set-url", "origin",
         "https://github.com/stress-fixture/" + pathlib.Path(source).name)
+    return entry
 
 
 with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-    list(pool.map(clone, repos.items()))
+    copied = dict(entry for entry in pool.map(clone, repos.items()) if entry is not None)
+if not copied:
+    raise SystemExit("No registered project checkouts are available for load")
+copied_by_id = {identity: copied[repo] for identity, repo, _ in projects if repo in copied}
 
 
 def relocate(path):
@@ -78,9 +94,9 @@ for identity, project_id, data in list(db.execute("SELECT id, project_id, data F
     source_worktree = json.loads(data).get("worktree")
     task = relocate_fields(json.loads(data))
     task["defaults"] = {}
-    if (source_worktree and pathlib.Path(source_worktree, ".git").exists()
+    if (project_id in copied_by_id and source_worktree and pathlib.Path(source_worktree, ".git").exists()
             and not task.get("archived") and restored.get(project_id, 0) < 2):
-        repo = next(repos[repo] for key, repo, _ in projects if key == project_id)
+        repo = copied_by_id[project_id]
         branch = task["branch"]
         branch_ref = f"refs/remotes/origin/{branch}"
         probe = subprocess.run(["git", "-C", str(repo), "show-ref", "--verify", "--quiet", branch_ref],
@@ -103,4 +119,5 @@ db.commit()
 for table in ("session_projects", "session_project_tasks", "agent_sessions", "agent_session_events"):
     print(table, db.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
 print("relocated_worktrees", sum(restored.values()))
-(root / "projects.json").write_text(json.dumps([str(path) for path in repos.values()]))
+print("unavailable_projects", len(repos) - len(copied))
+(root / "projects.json").write_text(json.dumps([str(path) for path in copied.values()]))
