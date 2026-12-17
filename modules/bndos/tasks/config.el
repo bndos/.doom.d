@@ -15,6 +15,9 @@
 (autoload 'bndos-task-git-saved-base-sync "bndos-task-git")
 (setq bndos-diff-review-base-function #'bndos-task-git-saved-base-sync)
 
+(use-package! bndos-scindo-install
+  :commands (bndos/scindo-install bndos/scindo-update bndos/scindo-status))
+
 (use-package! bndos-task-dashboard
   :commands (bndos/task-dashboard bndos/task-dashboard-all bndos/task-select bndos/task-start bndos/task-review-here
              bndos/task-review-tree
