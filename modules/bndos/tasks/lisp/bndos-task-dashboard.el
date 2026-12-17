@@ -1177,6 +1177,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defun bndos-task--print (&optional interruptible)
   "Render changed visible content while preserving folds and window positions."
   (let* ((width (bndos-task--current-view-width))
+         (problem (if (bndos-task-api-outdated-p) bndos-task-api-outdated-message
+                    bndos-task--problem))
          (bndos-task--view-date (format-time-string "%F"))
          (bndos-task--next-rendered-rows (make-hash-table :test #'equal))
          ;; Planning can be interrupted by incoming input. Once a plan is
@@ -1187,11 +1189,11 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (when (and (consp parts) (not (and interruptible (input-pending-p))))
       (setq bndos-task--rendered-rows bndos-task--next-rendered-rows)
       (unless (and bndos-task--view-instances
-                   (equal bndos-task--problem bndos-task--rendered-problem))
-        (setq bndos-task--rendered-problem bndos-task--problem
+                   (equal problem bndos-task--rendered-problem))
+        (setq bndos-task--rendered-problem problem
               header-line-format
-              (if bndos-task--problem
-                  (propertize (concat " " bndos-task--problem) 'face 'warning)
+              (if problem
+                  (propertize (concat " " problem) 'face 'warning)
                 (propertize (if bndos-task--dashboard-view
                                 "  L Session   g r refresh   q close"
                               "  L Session   K Stack   RET review   TAB details   v agent   c canvas   + start")
@@ -1270,6 +1272,12 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   (seq-filter (lambda (buffer)
                 (with-current-buffer buffer (derived-mode-p 'bndos-task-dashboard-mode)))
               (buffer-list)))
+
+(defun bndos-task--refresh-compatibility-warning ()
+  (dolist (buffer (bndos-task--dashboard-buffers))
+    (with-current-buffer buffer (bndos-task--schedule-view))))
+
+(add-hook 'bndos-task-api-compatibility-hook #'bndos-task--refresh-compatibility-warning)
 
 (defun bndos-task--dashboard-path (path &optional project view)
   (concat path
@@ -1412,6 +1420,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defun bndos/task-dashboard-refresh ()
   "Refresh this dashboard."
   (interactive)
+  (bndos-task-api-check-version)
   (bndos-task-dashboard-refresh t))
 
 (defun bndos-task--project-at-point ()

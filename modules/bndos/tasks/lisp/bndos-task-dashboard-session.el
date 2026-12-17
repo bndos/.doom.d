@@ -265,11 +265,11 @@
     ("t" "Restore from Trash" bndos-task-session-restore)
     ("X" "Purge from Trash" bndos-task-session-purge)]
    ["Models and helpers"
-    ("m" "Change model" bndos-task-session-change-model)
-    ("M" "Model for next prompt" bndos-task-session-model-next-prompt)
-    ("h" "Spawn helper" bndos-task-session-spawn-helper)
-    ("p" "Ask a reviewer" bndos-task-session-ask-reviewer)
-    ("f" "Fork session" bndos-task-session-fork)]
+    ("m" "Change model" bndos-task-session-change-model :inapt-if bndos-task-api-outdated-p)
+    ("M" "Model for next prompt" bndos-task-session-model-next-prompt :inapt-if bndos-task-api-outdated-p)
+    ("h" "Spawn helper" bndos-task-session-spawn-helper :inapt-if bndos-task-api-outdated-p)
+    ("p" "Ask a reviewer" bndos-task-session-ask-reviewer :inapt-if bndos-task-api-outdated-p)
+    ("f" "Fork session" bndos-task-session-fork :inapt-if bndos-task-api-outdated-p)]
    ["Browse"
     ("A" "Archived view" bndos-task-session-archived-view)
     ("T" "Trash view" bndos-task-session-trash-view)

@@ -77,7 +77,39 @@
 (defconst bndos-task-api--async-timeout 45
   "Maximum seconds for a Scindo request running in the background.")
 
-(defun bndos-task-api--decode (raw status &optional native)
+(defconst bndos-task-api-outdated-message
+  "Session manager is outdated. Update Scindo and restart its service.")
+
+(defconst bndos-task-api--minimum-revision 1
+  "Lowest API revision accepted from the Scindo version endpoint.")
+
+(defvar bndos-task-api-compatibility-hook nil
+  "Run when the session manager's compatibility warning changes.")
+
+(defvar bndos-task-api--outdated-manager nil)
+(defvar bndos-task-api--version-probe nil)
+
+(defun bndos-task-api--manager ()
+  (cons bndos-task-service-url (expand-file-name bndos-task-service-state-directory)))
+
+(defun bndos-task-api-outdated-p ()
+  (equal bndos-task-api--outdated-manager (bndos-task-api--manager)))
+
+(defun bndos-task-api--set-outdated (manager outdated)
+  (when (and (equal manager (bndos-task-api--manager))
+             (not (eq outdated (bndos-task-api-outdated-p))))
+    (setq bndos-task-api--outdated-manager (and outdated manager))
+    (run-hooks 'bndos-task-api-compatibility-hook)))
+
+(defun bndos-task-api--role-route-p (path)
+  (or (equal path "/v1/harnesses")
+      (and path
+           (string-match-p
+            (rx string-start "/v1/sessions/" (+ (not (any "/"))) "/"
+                (or "models" "config" "children" "fork" "findings") string-end)
+            path))))
+
+(defun bndos-task-api--decode (raw status &optional native path manager)
   (unless (and (equal status 0) (string-match "\n\\([0-9][0-9][0-9]\\)\\'" raw))
     (user-error "Scindo request failed to reach the manager (curl %s)" status))
   (let* ((code (string-to-number (match-string 1 raw)))
@@ -94,6 +126,12 @@
                                             :null-object nil :false-object nil)))
               (json-parse-error (when success (signal (car err) (cdr err))))))))
     (unless success
+      ;; A missing Axum route has an empty body. A session missing from an
+      ;; existing route has a JSON explanation and does not imply old code.
+      (when (and (= code 404) (string-empty-p body)
+                 (bndos-task-api--role-route-p path))
+        (bndos-task-api--set-outdated manager t)
+        (user-error "%s" bndos-task-api-outdated-message))
       (when (and (= code 409)
                  (equal (if (hash-table-p value) (gethash "code" value) (plist-get value :code))
                         "children_running"))
@@ -102,10 +140,16 @@
                                 (plist-get value :error)) body)))
     value))
 
-(cl-defun bndos-task-api-request (method path &optional body &key headers callback native)
+(cl-defun bndos-task-api-request (method path &optional body &key headers callback native probe)
   "Request JSON at PATH using METHOD and BODY.
 With CALLBACK, call it asynchronously with (VALUE ERROR)."
-  (let ((args (append (bndos-task-api--args method path)
+  (when (and (not probe) (bndos-task-api--role-route-p path) (bndos-task-api-outdated-p))
+    (if callback
+        (cl-return-from bndos-task-api-request
+          (run-at-time 0 nil callback nil bndos-task-api-outdated-message))
+      (user-error "%s" bndos-task-api-outdated-message)))
+  (let ((manager (bndos-task-api--manager))
+        (args (append (bndos-task-api--args method path)
                       (list "--max-time"
                             (number-to-string (if callback bndos-task-api--async-timeout
                                                 bndos-task-api--sync-timeout))
@@ -129,7 +173,8 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
              :callback (lambda (result)
                          (condition-case err
                              (setq value (bndos-task-api--decode (plist-get result :stdout)
-                                                                 (plist-get result :exit) native))
+                                                                 (plist-get result :exit) native
+                                                                 (unless probe path) manager))
                            (error (setq problem (error-message-string err))))
                          (funcall callback value problem)))))
       (with-temp-buffer
@@ -143,7 +188,30 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
                         (if (equal method "GET")
                             "Session manager timed out. Try again when it responds."
                           "Session manager timed out. Refresh to check whether the action completed.")))
-          (bndos-task-api--decode (buffer-string) status native))))))
+          (bndos-task-api--decode (buffer-string) status native (unless probe path) manager))))))
+
+(defun bndos-task-api-check-version ()
+  "Check manager compatibility without waiting in a command."
+  (let* ((manager (bndos-task-api--manager))
+         (probe (setq bndos-task-api--version-probe (list manager))))
+    (bndos-task-api-request
+     "GET" "/v1/version" nil
+     :callback
+     (lambda (value problem)
+       (when (eq probe bndos-task-api--version-probe)
+         (cond
+          ((and (not problem) (integerp (plist-get value :api_revision)))
+           (bndos-task-api--set-outdated
+            manager (< (plist-get value :api_revision) bndos-task-api--minimum-revision)))
+          ;; Builds with session roles predate the version endpoint.
+          ((and problem (string-prefix-p "Scindo HTTP 404:" problem))
+           (bndos-task-api-request
+            "GET" "/v1/harnesses" nil :probe t
+            :callback
+            (lambda (_harnesses error)
+              (let ((missing (equal error "Scindo HTTP 404: ")))
+                (when (and (eq probe bndos-task-api--version-probe) (or (not error) missing))
+                  (bndos-task-api--set-outdated manager missing))))))))))))
 
 (defun bndos-task-api-project (action repo &rest fields)
   (bndos-task-api-request "POST" "/v1/projects/operations"

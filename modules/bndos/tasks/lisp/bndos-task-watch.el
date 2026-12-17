@@ -87,6 +87,7 @@
   (condition-case nil
       (progn
         (unless (process-live-p bndos-task-watch--stream)
+          (bndos-task-api-check-version)
           (setq bndos-task-watch--stream
                 (bndos-task-dashboard-data-follow
                  "/v1/dashboard/events" #'bndos-task-dashboard-accept-snapshot

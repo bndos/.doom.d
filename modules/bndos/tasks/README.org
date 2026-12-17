@@ -13,6 +13,11 @@ Emacs reads its bearer token from =~/.scindo/sessions/token= and uses
 =~/.local/bin/scindo-sessions acp --session ID=. For a private daemon, set
 =SCINDO_SESSIONS_URL= and =SCINDO_SESSIONS_DIR= before starting Emacs.
 
+If the dashboard reports an outdated session manager, replace
+=scindo-sessions= through its existing installation and restart the same
+service. Press =g r= to recheck compatibility. The session menu dims
+model, helper, reviewer, and fork actions while the manager is outdated.
+
 * Use
 
 | Key         | Command                    | Action                            |
