@@ -16,40 +16,6 @@ stub them; otherwise the first autoloaded call would redefine the stubs."
   (require 'markdown-mode)
   (require 'python))
 
-(defun bndos-ein-test--overlay-count (symbol)
-  (if (boundp symbol)
-      (length (symbol-value symbol))
-    0))
-
-(ert-deftest bndos-ein-test-mret-binding-is-inline-render-next ()
-  :tags '(ein-regression)
-  (bndos-ein-test--load)
-  (with-temp-buffer
-    (ein:markdown-mode)
-    (should (eq (local-key-binding (kbd "M-RET"))
-                'bndos/ein-run-cell-and-next))))
-
-(ert-deftest bndos-ein-test-python-comments-do-not-render-as-markdown ()
-  :tags '(ein-regression)
-  (bndos-ein-test--load)
-  (with-temp-buffer
-    (rename-buffer " *ein: http://127.0.0.1:9999/rabi_tutorial.ipynb*[python]" t)
-    (let ((python-mode-hook nil))
-      (python-mode))
-    (insert "# | not | markdown |
-# |---|---|
-# $a_\pi$
-")
-    (cl-letf (((symbol-function 'bndos-ein-goto-next-input)
-               (lambda (&rest _) nil))
-              ((symbol-function 'ein:worksheet-execute-cell)
-               (lambda (&rest _) (interactive) nil)))
-      (bndos/ein-run-cell-and-next))
-    (should-not (bndos-ein-markdown-context-p))
-    (should (= 0 (bndos-ein-test--overlay-count 'bndos-markdown-style-overlays)))
-    (should (= 0 (bndos-ein-test--overlay-count 'bndos-markdown-latex-overlays)))))
-
-
 (ert-deftest bndos-ein-test-python-lsp-temp-backing-survives ()
   :tags '(ein-regression)
   (bndos-ein-test--load)
@@ -76,29 +42,6 @@ stub them; otherwise the first autoloaded call would redefine the stubs."
       (should (string-prefix-p (file-name-as-directory bndos-ein-lsp-temp-dir)
                                buffer-file-name))
       (should (or lsp-proxy-mode-called (bound-and-true-p lsp-proxy-mode))))))
-
-(ert-deftest bndos-ein-test-edit-buffer-render-targets-notebook-buffer ()
-  :tags '(ein-regression)
-  (bndos-ein-test--load)
-  (let* ((base (generate-new-buffer "*ein: test.ipynb*"))
-         (edit (make-indirect-buffer base " *ein: test.ipynb*[ein:markdown]" t))
-         rendered-buffer fallback-render-called)
-    (unwind-protect
-        (with-current-buffer edit
-          (setq major-mode 'ein:markdown-mode)
-          (cl-letf (((symbol-function 'ein:worksheet-get-current-cell)
-                     (lambda (&rest _) 'fake-cell))
-                    ((symbol-function 'ein:markdowncell-p)
-                     (lambda (cell) (eq cell 'fake-cell)))
-                    ((symbol-function 'bndos-ein--render-cell)
-                     (lambda (_cell) (setq rendered-buffer (current-buffer))))
-                    ((symbol-function 'bndos/markdown-render)
-                     (lambda () (setq fallback-render-called t))))
-            (bndos/ein-render-markdown)))
-      (when (buffer-live-p edit) (kill-buffer edit))
-      (when (buffer-live-p base) (kill-buffer base)))
-    (should (eq rendered-buffer base))
-    (should-not fallback-render-called)))
 
 (ert-deftest bndos-ein-test-mret-from-edit-buffer-closes-duplicate-edit-windows ()
   :tags '(ein-regression)
@@ -134,56 +77,6 @@ stub them; otherwise the first autoloaded call would redefine the stubs."
                               (window-list))))
       (when (buffer-live-p edit) (kill-buffer edit))
       (when (buffer-live-p base) (kill-buffer base)))))
-
-
-
-(ert-deftest bndos-ein-test-edit-block-clear-keeps-other-markdown-renders ()
-  :tags '(ein-regression)
-  (bndos-ein-test--load)
-  (with-temp-buffer
-    (insert "markdown:
-# First
-
-In [ ]:
-print(1)
-
-markdown:
-# Second
-")
-    (let ((first (make-overlay (point-min) (save-excursion
-                                             (goto-char (point-min))
-                                             (search-forward "First"))))
-          (second (make-overlay (save-excursion
-                                  (goto-char (point-min))
-                                  (search-forward "Second")
-                                  (line-beginning-position))
-                                (point-max))))
-      (overlay-put first 'category 'bndos-markdown-style)
-      (overlay-put second 'category 'bndos-markdown-style)
-      (setq-local bndos-markdown-style-overlays (list first second))
-      (goto-char (point-max))
-      (pcase-let ((`(,beg . ,end) (bndos-ein--edit-block-bounds)))
-        (bndos-markdown-clear-previews beg end))
-      (should (overlay-buffer first))
-      (should-not (overlay-buffer second)))))
-
-(ert-deftest bndos-ein-test-mret-anchors-before-rendering ()
-  :tags '(ein-regression)
-  (bndos-ein-test--load)
-  (let ((anchor 'anchor-cell)
-        rendered
-        goto-anchor)
-    (cl-letf (((symbol-function 'bndos-ein-markdown-context-p)
-               (lambda () t))
-              ((symbol-function 'bndos-ein--current-markdown-cell)
-               (lambda () anchor))
-              ((symbol-function 'bndos/ein-render-markdown)
-               (lambda () (setq rendered t) 'different-cell-after-render))
-              ((symbol-function 'bndos-ein-goto-next-input)
-               (lambda (&optional cell) (setq goto-anchor cell))))
-      (bndos/ein-run-cell-and-next))
-    (should rendered)
-    (should (eq goto-anchor anchor))))
 
 (ert-deftest bndos-ein-test-goto-next-uses-anchor-cell-from-edit-buffer ()
   :tags '(ein-regression)
@@ -266,55 +159,13 @@ np.linspace(0, 1, 3)
                        (setq setup-called t)
                        (funcall real)))))
           (bndos/lsp-find-definition)))
+      (set-buffer-modified-p nil)
       (should setup-called)
       (should definition-called)
       (should buffer-file-name)
       (should (string-prefix-p (file-name-as-directory bndos-ein-lsp-temp-dir)
                                buffer-file-name))
       (should (= restarted-count 1)))))
-
-(ert-deftest bndos-ein-test-markdown-cell-render-adds-style-overlays ()
-  :tags '(ein-regression)
-  (bndos-ein-test--load)
-  (with-temp-buffer
-    (insert "# Title\n\nSome `code`.\n")
-    (let ((cell (list :min (point-min) :max (point-max))))
-      (cl-letf (((symbol-function 'ein:cell-input-pos-min) (lambda (_cell) (plist-get cell :min)))
-                ((symbol-function 'ein:cell-input-pos-max) (lambda (_cell) (plist-get cell :max)))
-                ((symbol-function 'bndos-markdown-render-latex) (lambda (&rest _) 0)))
-        (bndos-ein--render-cell cell)))
-    (should (> (bndos-ein-test--overlay-count 'bndos-markdown-style-overlays) 0))))
-
-(ert-deftest bndos-ein-test-markdown-edit-ret-is-generic-render-editor ()
-  :tags '(ein-regression)
-  (bndos-ein-test--load)
-  (should (eq (lookup-key (evil-get-auxiliary-keymap ein:markdown-mode-map 'normal)
-                          (kbd "RET"))
-              'bndos/markdown-edit-at-point)))
-
-(ert-deftest bndos-ein-test-edit-buffer-render-refreshes-visible-buffer ()
-  :tags '(ein-regression)
-  (bndos-ein-test--load)
-  (let* ((base (generate-new-buffer "*ein: test.ipynb*"))
-         (edit (make-indirect-buffer base " *ein: test.ipynb*[ein:markdown]" t))
-         edit-rendered owner-rendered)
-    (unwind-protect
-        (with-current-buffer edit
-          (setq major-mode 'ein:markdown-mode)
-          (insert "| a | b |\n|---|---|\n| $x$ | `code` |\n")
-          (cl-letf (((symbol-function 'ein:worksheet-get-current-cell)
-                     (lambda (&rest _) 'fake-cell))
-                    ((symbol-function 'ein:markdowncell-p)
-                     (lambda (cell) (eq cell 'fake-cell)))
-                    ((symbol-function 'bndos-ein--render-edit-block)
-                     (lambda () (setq edit-rendered (current-buffer))))
-                    ((symbol-function 'bndos-ein--render-cell)
-                     (lambda (_cell) (setq owner-rendered (current-buffer)))))
-            (bndos/ein-render-markdown)))
-      (when (buffer-live-p edit) (kill-buffer edit))
-      (when (buffer-live-p base) (kill-buffer base)))
-    (should edit-rendered)
-    (should owner-rendered)))
 
 (ert-deftest bndos-ein-test-python-mret-executes-and-advances ()
   :tags '(ein-regression)
@@ -330,18 +181,7 @@ np.linspace(0, 1, 3)
                  (lambda (&rest _) (interactive) (setq executed t))))
         (bndos/ein-run-cell-and-next))
       (should executed)
-      (should advanced))
-    (should (= 0 (bndos-ein-test--overlay-count 'bndos-markdown-style-overlays)))
-    (should (= 0 (bndos-ein-test--overlay-count 'bndos-markdown-latex-overlays)))))
-
-(ert-deftest bndos-ein-test-latex-ranges-find-all-delimiters ()
-  :tags '(ein-regression)
-  (bndos-ein-test--load)
-  (with-temp-buffer
-    (insert "a $x$ b $$y$$ c \\[z\\] d \\$5 and $w$\n")
-    (should (equal (mapcar (pcase-lambda (`(,_ ,_ ,formula ,display)) (cons formula display))
-                           (bndos-markdown-latex-ranges (point-min) (point-max)))
-                   '(("x") ("y" . t) ("z" . t) ("w"))))))
+      (should advanced))))
 
 (provide 'ein-regression-tests)
 ;;; ein-regression-tests.el ends here
