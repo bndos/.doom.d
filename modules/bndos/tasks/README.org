@@ -169,6 +169,10 @@ sections. A lone default canvas opens directly into its components.
 Press =g= to reload from the daemon. On a question, move to
 =Answer= and press =RET= to enter your response. Answers from either
 Emacs or Swivelnode appear in both clients and remove the answer button.
+When Scindo settles the canvas, running steps read "Not finished",
+progress keeps its last reported count, and withdrawn questions stay
+visible with their answer buttons removed. The top line shows when the
+canvas last changed in local time.
 
 Managed agents publish to the daemon through =scindo-sessions canvas=
 or the daemon's =scindo_canvas= MCP server. Emacs uses Agent UI for

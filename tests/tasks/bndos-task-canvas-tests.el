@@ -11,6 +11,89 @@
       (goto-char (point-min))
       (search-forward text nil t))))
 
+(defun bndos-test-canvas-json (value)
+  (json-parse-string (json-serialize value)))
+
+(ert-deftest bndos-task-canvas-replays-settlement-and-legacy-withdrawal ()
+  (let ((canvas (agent-ui-canvas "Settlement fixture"))
+        (updated "2026-12-16T20:08:00Z")
+        (answered "2026-12-16T20:08:15Z")
+        (question-at "2026-12-16T20:08:30Z")
+        (settled "2026-12-16T20:09:00Z"))
+    (unwind-protect
+        (with-current-buffer canvas
+          (setq-local bndos-task-canvas--document (make-hash-table :test #'equal)
+                      bndos-task-canvas--submitting (make-hash-table :test #'equal))
+          (cl-letf (((symbol-function 'bndos-task-canvas--schedule-metadata) #'ignore))
+            (bndos-task-canvas--reset
+             (bndos-test-canvas-json
+              '(:cursor 0 :state "waiting"
+                :canvases (:main [(:component (:id "old" :title "Old progress"
+                                               :content (:kind "progress" :completed 1 :total 2)))]))))
+            (cl-flet ((event (value) (bndos-task-canvas--event (bndos-test-canvas-json value)))
+                      (put-question (seq id time)
+                        (bndos-task-canvas--event
+                         (bndos-test-canvas-json
+                          `(:seq ,seq :time ,time :type "canvas_changed" :canvas "questions"
+                            :change (:op "put" :entry
+                                     (:question_id ,id :component
+                                      (:id ,id :title ,id :content (:kind "confirm" :prompt "Ship?")))))))))
+              (event `(:seq 1 :time ,updated :type "canvas_changed" :canvas "main"
+                       :change (:op "put" :entry (:component
+                               (:id "work" :title "Work" :content (:kind "panel" :children
+                                [(:id "steps" :title "Checks" :content (:kind "steps" :items
+                                  [(:id "build" :label "Compile" :state "done")
+                                   (:id "check" :label "Verify" :state "running")]))
+                                 (:id "progress" :title "Results" :content
+                                  (:kind "progress" :completed 88 :total 121 :detail "Reports collected"))
+                                 (:id "complete" :title "Complete" :content
+                                  (:kind "progress" :completed 2 :total 2))]))))))
+              (put-question 2 "accepted" updated)
+              (event `(:seq 3 :time ,answered :type "canvas_answered" :question_id "accepted"
+                       :answer :false :prompt_id "reply"))
+              (should (equal bndos-task-canvas--updated-at answered))
+              (put-question 4 "pending" question-at)
+              (should (bndos-test-canvas-text canvas "Running"))
+              (should (bndos-test-canvas-text canvas "⏵ Answer"))
+              (should (string-prefix-p " Last update " header-line-format))
+              (cl-letf (((symbol-function 'bndos-task-canvas--read-answer)
+                         (lambda (_)
+                           (event `(:seq 5 :type "canvas_settled" :time ,settled :reason "turn_finished"))
+                           t))
+                        ((symbol-function 'bndos-task-api-request)
+                         (lambda (&rest _) (ert-fail "Withdrawn answer should not be sent"))))
+                (should-error (bndos-task-canvas--answer "pending" nil nil) :type 'user-error))
+              (event `(:seq 6 :type "state" :state "idle" :time ,settled))
+              (dolist (text '("Done" "Not finished" "Stopped at 88/121" "Stopped at 1/2"
+                              "Reports collected" "Withdrawn" "Answered: No"))
+                (should (bndos-proc-wait (lambda () (bndos-test-canvas-text canvas text)) 2)))
+              (should-not (bndos-test-canvas-text canvas "Stopped at 2/2"))
+              (should-not (bndos-test-canvas-text canvas "⏵ Answer"))
+              (let* ((main (gethash "main" bndos-task-canvas--document))
+                     (old (gethash "content" (gethash "component" (car main))))
+                     (panel (gethash "content" (gethash "component" (cadr main))))
+                     (children (gethash "children" panel))
+                     (step (aref (gethash "items" (gethash "content" (aref children 0))) 1))
+                     (progress (gethash "content" (aref children 1)))
+                     (question (cdr (bndos-task-canvas--find-question "pending"))))
+                (should (equal (gethash "stopped_at" old) settled))
+                (should (equal (gethash "stopped_at" step) updated))
+                (should (equal (gethash "stopped_at" progress) updated))
+                (should (equal (gethash "withdrawn_at" question) settled)))
+              (should (equal header-line-format
+                             (concat " Agent stopped, last update "
+                                     (format-time-string "%H:%M" (date-to-time question-at)))))
+              (bndos-task-canvas--status "Reconnecting to Scindo…")
+              (should (equal header-line-format '(" " "Reconnecting to Scindo…")))
+              (bndos-task-canvas--status nil)
+              (event `(:seq 7 :type "prompt_started" :time ,settled))
+              (should (string-prefix-p " Last update " header-line-format))
+              (put-question 8 "legacy" settled)
+              (event `(:seq 9 :type "canvas_withdrawn" :question_id "legacy" :time ,settled))
+              (should-not (bndos-task-canvas--find-question "legacy"))
+              (should (bndos-proc-wait (lambda () (not (bndos-test-canvas-text canvas "⏵ Answer"))) 2)))))
+      (kill-buffer canvas))))
+
 (ert-deftest bndos-task-canvas-preview-follows-settled-session ()
   (let ((dashboard (generate-new-buffer " *dashboard preview test*"))
         (bndos-task--snapshot nil)
@@ -170,8 +253,10 @@
                                  :component :content :text)))))
               (let ((default-directory repo))
                 (setq project-dashboard (bndos/task-dashboard)))
-              (let* ((task (bndos-task-api-project "start" repo :target "docs/changes" :base "main"
-                                                  :prompt "Review the docs" :config '(:harness "stub")))
+              (let* ((task (bndos-test-await
+                            (lambda (callback)
+                              (bndos-task-start repo "docs/changes" "main" :agent "stub"
+                                                :prompt "Review the docs" :callback callback))))
                      (key (plist-get task :id))
                      (task-session (plist-get task :session_id)))
                 (should task-session)
@@ -283,6 +368,79 @@
           (bndos-task-watch-mode -1)
           (dolist (buffer (list canvas task-canvas shell project-dashboard all-dashboard))
             (when (buffer-live-p buffer) (kill-buffer buffer))))))))
+
+(ert-deftest bndos-scindo-canvas-settles-on-turn-end-and-stop ()
+  (bndos-test-with-repo repo
+    (let* ((session (bndos-task-api-request "POST" "/v1/sessions"
+                                            (list :cwd repo :harness "stub" :title "Canvas lifecycle")))
+           (base (concat "/v1/sessions/" (plist-get session :id)))
+           canvas)
+      (cl-labels
+          ((request (method suffix &optional body)
+             (pcase-let ((`(,value ,problem)
+                          (bndos-test-await
+                           (lambda (callback)
+                             (bndos-task-api-request method (concat base suffix) body
+                                                     :native t :callback callback)))))
+               (should-not problem)
+               value))
+           (rendered (text)
+             (bndos-proc-wait (lambda () (bndos-test-canvas-text canvas text)) 20))
+           (progress (completed)
+             (request "POST" "/canvases/main"
+                      `(:op "show" :component (:id "progress" :title "Results"
+                                                :content (:kind "progress" :completed ,completed :total 121)))))
+           (pane-state (state)
+             (bndos-proc-wait (lambda ()
+                               (equal (buffer-local-value 'bndos-task-canvas--state canvas) state)) 20)))
+        (skip-unless (gethash "state" (request "GET" "/canvases")))
+        (unwind-protect
+            (progn
+              (setq canvas (bndos-task-canvas-buffer (plist-get session :id) session))
+              (request "POST" "/prompts" '(:text "permission"))
+              (should (pane-state "waiting"))
+              (request "POST" "/canvases/main"
+                       '(:op "show" :component
+                         (:id "checks" :title "Checks" :content
+                          (:kind "steps" :items [(:id "test" :label "Verify" :state "running")]))))
+              (progress 88)
+              (request "POST" "/canvases/questions"
+                       '(:op "ask" :component
+                         (:id "later" :title "Ship?" :content (:kind "confirm" :prompt "Ship this build?"))))
+              (should (rendered "Running"))
+              (should (rendered "⏵ Answer"))
+              (let* ((before (request "GET" "/canvases"))
+                     (permission (gethash "pending" (request "GET" "")))
+                     (route (concat "/permissions/" (gethash "id" permission))))
+                (request "PUT" route '(:option_id "yes"))
+                (should (pane-state "idle"))
+                (should (rendered "Not finished"))
+                (should (rendered "Stopped at 88/121"))
+                (should (rendered "Withdrawn"))
+                (should-not (bndos-test-canvas-text canvas "⏵ Answer"))
+                (let* ((after (request "GET" "/canvases"))
+                       (entries (gethash "canvases" after))
+                       (progress (aref (gethash "main" entries) 1))
+                       (question (aref (gethash "questions" entries) 0)))
+                  (should (equal (gethash "canvas_updated_at" after) (gethash "canvas_updated_at" before)))
+                  (should (equal (gethash "updated_at" progress)
+                                 (gethash "stopped_at" (gethash "content" (gethash "component" progress)))))
+                  (should (gethash "withdrawn_at" question))))
+              (progress 90)
+              (should (rendered "90/121"))
+              (should-not (bndos-test-canvas-text canvas "Stopped at 88/121"))
+              (request "POST" "/lifecycle" '(:action "stop" :force t))
+              (should (pane-state "stopped"))
+              (should (rendered "Stopped at 90/121"))
+              (with-current-buffer canvas
+                (should (string-prefix-p " Agent stopped, last update " header-line-format))
+                (bndos-task-canvas-refresh))
+              (should (bndos-proc-wait (lambda ()
+                                        (process-live-p
+                                         (buffer-local-value 'bndos-task-canvas--stream canvas))) 20))
+              (should (bndos-test-canvas-text canvas "Stopped at 90/121"))
+              (should-not (bndos-test-canvas-text canvas "⏵ Answer")))
+          (when (buffer-live-p canvas) (kill-buffer canvas)))))))
 
 (ert-deftest bndos-scindo-canvas-answer-shapes ()
   (cl-labels ((answer (json &rest choices)

@@ -62,7 +62,10 @@
                                  (:title "Rollback now?" :content (:kind "confirm" :prompt "Roll back?")))
                                 (:question_id "answered" :answer nil
                                  :component (:title "Answered already"
-                                             :content (:kind "confirm" :prompt "Continue?")))))))
+                                             :content (:kind "confirm" :prompt "Continue?")))
+                                (:question_id "withdrawn" :withdrawn_at "2026-12-16T20:08:00Z"
+                                 :component (:title "Withdrawn question"
+                                             :content (:kind "confirm" :prompt "Ship?")))))))
          (bndos-task--sessions (list session))
          (bndos-task--snapshot nil)
          (bndos-task-store--rows (make-hash-table :test #'equal))
@@ -77,6 +80,7 @@
       (should (< (point) (bndos-task--heading-position "task")))
       (should-not (bndos-task--heading-position "release" 'bndos-task-session-id))
       (should-not (string-search "Answered already" (buffer-string)))
+      (should-not (string-search "Withdrawn question" (buffer-string)))
       (cl-letf (((symbol-function 'bndos-task-api-request)
                  (lambda (method path body &rest _)
                    (push (list method path (json-serialize body :null-object nil)) calls))))
