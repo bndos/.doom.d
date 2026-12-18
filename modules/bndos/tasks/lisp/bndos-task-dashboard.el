@@ -368,25 +368,36 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 
 ;;; Dashboard
 
-(defface bndos-task-view-title '((t :inherit bold :height 1.55))
-  "Title of the Sessions dashboard." :group 'bndos-task)
-(defface bndos-task-view-heading '((t :inherit bold :height 1.12))
-  "Project and attention headings." :group 'bndos-task)
-(defface bndos-task-view-working
-  '((((class color) (min-colors 88) (background light)) :foreground "#175574" :background "#e2edf3")
-    (((class color) (min-colors 88) (background dark)) :foreground "#9ccfe8" :background "#233d4e")
-    (t :inherit font-lock-keyword-face))
+(defface bndos-task-view-title '((t :inherit bold :height 1.35))
+  "Title of the task dashboard." :group 'bndos-task)
+(defface bndos-task-view-heading '((t :inherit (bold font-lock-function-name-face) :height 1.1))
+  "Project section headings." :group 'bndos-task)
+(defface bndos-task-view-branch '((t :inherit font-lock-variable-name-face))
+  "Branch names in active rows." :group 'bndos-task)
+(defface bndos-task-view-working '((t :inherit font-lock-type-face))
   "Sessions doing work." :group 'bndos-task)
-(defface bndos-task-view-waiting
-  '((((class color) (min-colors 88) (background light)) :foreground "#774805" :background "#f4ebdc")
-    (((class color) (min-colors 88) (background dark)) :foreground "#e8c589" :background "#47371f")
-    (t :inherit warning))
-  "Sessions waiting for input or a limit." :group 'bndos-task)
-(defface bndos-task-view-idle
-  '((((class color) (min-colors 88) (background light)) :foreground "#246442" :background "#e4f0e8")
-    (((class color) (min-colors 88) (background dark)) :foreground "#a0d3b5" :background "#233d31")
-    (t :inherit success))
-  "Idle sessions and finished tasks." :group 'bndos-task)
+(defface bndos-task-view-waiting '((t :inherit warning :weight bold :inverse-video t))
+  "Permissions and questions waiting for the user." :group 'bndos-task)
+(defface bndos-task-view-failed '((t :inherit error :weight bold))
+  "Failed sessions." :group 'bndos-task)
+(defface bndos-task-view-limited '((t :inherit font-lock-constant-face))
+  "Sessions paused by a limit." :group 'bndos-task)
+(defface bndos-task-view-idle '((t :inherit shadow))
+  "Stopped or idle sessions and secondary text." :group 'bndos-task)
+(defface bndos-task-view-done '((t :inherit success))
+  "Finished tasks and merged branches." :group 'bndos-task)
+(defface bndos-task-view-full-access '((t :inherit warning))
+  "Sessions with full access." :group 'bndos-task)
+(defface bndos-task-view-ahead '((t :inherit success))
+  "Commits ahead of the base branch." :group 'bndos-task)
+(defface bndos-task-view-behind '((t :inherit font-lock-constant-face))
+  "Commits behind the base branch." :group 'bndos-task)
+(defface bndos-task-view-clean '((t :inherit font-lock-comment-face))
+  "Clean worktrees." :group 'bndos-task)
+(defface bndos-task-view-dirty '((t :inherit warning))
+  "Dirty worktrees." :group 'bndos-task)
+(defface bndos-task-view-key '((t :inherit mode-line-emphasis))
+  "Dashboard footer key names." :group 'bndos-task)
 
 (defvar-local bndos-task--view-instances nil)
 (defvar-local bndos-task--view-width nil)
@@ -394,7 +405,9 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 (defvar-local bndos-task--rendered-problem nil)
 (defvar-local bndos-task--rendered-rows nil)
 (defvar bndos-task--next-rendered-rows nil)
-(defvar bndos-task--view-date nil)
+(defvar-local bndos-task--clock-timer nil)
+(defvar-local bndos-task--footer-hints nil)
+(defvar-local bndos-task--hover-output nil)
 (defvar-local bndos-task--pending-snapshot nil)
 (defvar-local bndos-task--view-dirty nil)
 (defvar-local bndos-task--fold-dirty nil)
@@ -462,6 +475,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   :interactive nil
   (setq-local truncate-lines t
               line-spacing 0.12
+              mode-line-format '((:eval (bndos-task--footer)))
               bndos-task--earlier-pages (make-hash-table :test #'equal)
               bndos-task--task-details (make-hash-table :test #'equal))
   ;; Use dashboard defaults for new sections and keep folds within this view.
@@ -472,6 +486,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
               magit-section-preserve-visibility t
               magit-section-cache-visibility t)
   (add-hook 'window-configuration-change-hook #'bndos-task--resize-view nil t)
+  (add-hook 'window-buffer-change-functions #'bndos-task--clock-window-change nil t)
+  (add-hook 'post-command-hook #'bndos-task--update-footer nil t)
   (add-hook 'change-major-mode-hook #'bndos-task--stop-view nil t)
   (add-hook 'kill-buffer-hook #'bndos-task--stop-view nil t))
 
@@ -554,32 +570,88 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (concat shown (make-string (- width (string-width shown)) ?\s))))
 
 (defun bndos-task--cell-text (text width &optional face)
-  (let ((full (bndos-task-view-line (or text "—"))))
-    (propertize (bndos-task--pad-cell full width)
-                'face face 'help-echo (when (> (string-width full) width) full))))
+  (propertize (bndos-task--pad-cell (bndos-task-view-line (or text "—")) width)
+              'face (or face (unless text 'bndos-task-view-idle))))
 
 (defun bndos-task--cell (text width &optional face)
   (vui-text (bndos-task--cell-text text width face)))
 
-(defun bndos-task--chip (state &optional done)
+(defun bndos-task--chip (state)
   (pcase state
     ((or "launching" "starting" "working") '("Working" . bndos-task-view-working))
-    ("waiting" '("Waiting" . bndos-task-view-waiting))
-    ("limited" '("Limited" . bndos-task-view-waiting))
-    ("idle" (if done '("Done" . bndos-task-view-idle) '("Idle" . bndos-task-view-idle)))
     ("resuming" '("Resuming" . bndos-task-view-working))
-    ("stopped" '("Stopped" . shadow))
-    ("archived" '("Archived" . shadow))
-    ("removed" '("Trash" . shadow))
-    ("failed" '("Failed" . warning))
-    (_ '("No agent" . shadow))))
+    ("waiting" '("Waiting" . bndos-task-view-waiting))
+    ("failed" '("Failed" . bndos-task-view-failed))
+    ("limited" '("Limited" . bndos-task-view-limited))
+    ("merged" '("Merged" . bndos-task-view-done))
+    ("done" '("Done" . bndos-task-view-done))
+    ("idle" '("Idle" . bndos-task-view-idle))
+    ("stopped" '("Stopped" . bndos-task-view-idle))
+    ("archived" '("Archived" . bndos-task-view-idle))
+    ("removed" '("Trash" . bndos-task-view-idle))
+    (_ '("No agent" . bndos-task-view-idle))))
+
+(defun bndos-task--row-state (session &optional task)
+  (let ((state (or (plist-get session :state) (plist-get task :state))))
+    (cond
+     ((or (plist-get session :pending)
+          (cl-loop for (_canvas entries) on (plist-get session :canvases) by #'cddr
+                   thereis (seq-some (lambda (entry)
+                                       (and (plist-get entry :question_id)
+                                            (not (plist-member entry :answer))
+                                            (not (plist-get entry :withdrawn_at))))
+                                     entries)))
+      "waiting")
+     ((or (and (plist-get task :merged) (not (eq (plist-get task :merged) :false)))
+          (equal (plist-get task :review) "merged"))
+      "merged")
+     ((and (member state '(nil "none" "idle" "stopped"))
+           (plist-get task :done) (not (eq (plist-get task :done) :false)))
+      "done")
+     (t state))))
+
+(defun bndos-task--access (session task)
+  "Return a label and face for unusual access on SESSION or TASK."
+  (let ((level (or (plist-get session :permission_level) (plist-get task :permission_level)))
+        (ceiling (or (plist-get session :permission_ceiling) (plist-get task :permission_ceiling))))
+    (cond
+     ((or (eq (plist-get session :permission_clamped) t)
+          (eq (plist-get task :permission_clamped) t)
+          (and (equal level "full") (member ceiling '("ask" "guarded")))
+          (and (equal level "guarded") (equal ceiling "ask")))
+      '("Clamped" . bndos-task-view-idle))
+     ((or (equal level "full")
+          (and (null level)
+               (equal (or (plist-get session :permissions) (plist-get task :permissions)) "full_auto")))
+      '("Full access" . bndos-task-view-full-access)))))
+
+(defun bndos-task--git-changes (task)
+  (or (plist-get task :changes) (bndos-task-get task :git :changes)))
+
+(defun bndos-task--git-text (changes)
+  (let ((ahead (plist-get changes :ahead))
+        (behind (plist-get changes :behind))
+        (dirty (plist-get changes :dirty))
+        (keys '(:staged :unstaged :untracked :conflicted)))
+    (when (seq-some (lambda (key) (plist-member changes key)) keys)
+      (setq dirty (seq-some (lambda (key) (> (or (plist-get changes key) 0) 0)) keys)))
+    (string-join
+     (delq nil
+           (list (when (and ahead (> ahead 0))
+                   (propertize (format "+%d" ahead) 'face 'bndos-task-view-ahead))
+                 (when (and behind (> behind 0))
+                   (propertize (format "−%d" behind) 'face 'bndos-task-view-behind))
+                 (cond ((and dirty (not (eq dirty :false))) (propertize "dirty" 'face 'bndos-task-view-dirty))
+                       ((or (eq dirty :false) (seq-some (lambda (key) (plist-member changes key)) keys))
+                        (propertize "clean" 'face 'bndos-task-view-clean)))))
+     " ")))
 
 (defun bndos-task--view-time (time)
   (when (and time (not (string-empty-p time)))
     (condition-case nil
         (let* ((date (date-to-time time))
                (today (equal (format-time-string "%F" date)
-                             (or bndos-task--view-date (format-time-string "%F")))))
+                             (format-time-string "%F"))))
           (format-time-string (if today "%H:%M" "%b %d") date))
       (error nil))))
 
@@ -591,38 +663,110 @@ opens unseen for it.  In a pr-review buffer, its own tree."
             ((or "codex" "codex-acp") "Codex")
             ("claude-agent-acp" "Claude")
             (_ harness))
-          (if branch-state
-              (cons (if (equal branch-state "kept") "Kept" "Deleted") 'shadow)
-            (bndos-task--chip (or (plist-get session :state) (plist-get task :state))
-                              (plist-get task :done)))
-          (or (plist-get session :updated_at) (plist-get task :last_turn_ended_at))
-          (plist-get session :state_reason))))
+          (let ((state (bndos-task--row-state session task)))
+            (if (and branch-state (not (equal state "merged")))
+                (cons (if (equal branch-state "kept") "Kept" "Deleted") 'bndos-task-view-idle)
+              (bndos-task--chip state)))
+          (or (plist-get session :last_turn_ended_at) (plist-get session :updated_at)
+              (plist-get task :last_turn_ended_at) (plist-get task :prompted_at))
+          (or (bndos-task-get session :pending :tool_call :title)
+              (plist-get session :state_reason) (plist-get task :state_reason)
+              (plist-get session :note)))))
 
 (defun bndos-task--row-fields (session &optional row)
-  (let ((title (or (plist-get session :title) (bndos-task-get row :record :scindo :title)
-                   (plist-get session :id)))
-        (model (plist-get session :model)))
-    (cons (if (and title model) (concat title " · " model) title)
-          (bndos-task--session-display
-           session (bndos-task-get row :record :scindo)
-           (when (plist-get row :missing) (plist-get row :branch-state))))))
+  (let* ((task (bndos-task-get row :record :scindo))
+         (title (or (plist-get session :title) (plist-get task :title) (plist-get session :id)))
+         (model (plist-get session :model))
+         (branch-state (and (plist-get row :missing) (plist-get row :branch-state))))
+    (pcase-let ((`(,_ ,agent ,chip ,activity ,reason)
+                 (bndos-task--session-display session task branch-state)))
+      (list (if (and title model) (concat title " · " model) title)
+            agent chip activity (bndos-task--git-changes task) (bndos-task--access session task)
+            (or (plist-get session :last_message) (plist-get task :last_message))
+            reason))))
+
+(defun bndos-task--latest-output (events)
+  "Collect the latest contiguous agent message from transcript EVENTS."
+  (let (chunks)
+    (catch 'message-start
+      (dolist (event (reverse events))
+        (let ((update (plist-get event :update)))
+          (cond
+           ((equal (plist-get update :sessionUpdate) "agent_message_chunk")
+            (when-let* ((text (bndos-task-get update :content :text)))
+              (push text chunks)))
+           ((and chunks (or update (equal (plist-get event :type) "prompt_started")))
+            (throw 'message-start nil))))))
+    (when chunks (string-join chunks))))
+
+(defun bndos-task--fetch-row-output (key)
+  ;; A compact feed can omit agent text. Read a recent transcript tail only
+  ;; on hover so output chunks never trigger dashboard renders.
+  (let* ((buffer (current-buffer))
+         (path (concat "/v1/sessions/" (bndos-task-api-segment (car key)))))
+    (setq bndos-task--hover-output (cons key nil))
+    (bndos-task-api-request
+     "GET" path nil
+     :callback
+     (lambda (session _problem)
+       (when-let* (((buffer-live-p buffer))
+                   ((equal key (car (buffer-local-value 'bndos-task--hover-output buffer))))
+                   (cursor (plist-get session :cursor))
+                   ((> cursor 0)))
+         (bndos-task-api-request
+          "GET" (format "%s/transcript?after=%d" path (max 0 (- cursor 32))) nil :native 'ndjson
+          :callback
+          (lambda (events _problem)
+            (when (buffer-live-p buffer)
+              (with-current-buffer buffer
+                (when (equal key (car bndos-task--hover-output))
+                  (setcdr bndos-task--hover-output (bndos-task--latest-output events))))))))))))
+
+(defun bndos-task--help-echo (window object position)
+  (when (and (bufferp object) (integer-or-marker-p position))
+    (with-current-buffer (if (window-live-p window) (window-buffer window) object)
+      (pcase-let* ((`(,id ,activity ,message ,summary) (get-text-property position 'bndos-task-row-help))
+                   (key (and id (list id activity))))
+        (when (and key (not message) (not (equal key (car bndos-task--hover-output))))
+          (bndos-task--fetch-row-output key))
+        (if-let* ((output (and (equal key (car bndos-task--hover-output))
+                               (cdr bndos-task--hover-output))))
+            (concat summary "\n" output)
+          summary)))))
+
+(defun bndos-task--row-help (branch id fields)
+  (pcase-let ((`(,subject ,_ ,_ ,activity ,changes ,_ ,message ,reason) fields))
+    (let ((text (cond ((stringp message) message)
+                      ((listp message) (plist-get message :text)))))
+      (list id activity text
+            (string-join
+             (delq nil (list branch (and subject id (format "%s [%s]" subject id))
+                             (unless id subject) (unless subject id)
+                             (or text reason) activity
+                             (and changes (substring-no-properties
+                                           (bndos-task--git-text changes)))))
+             "\n")))))
 
 (defun bndos-task--row-text (widths lead fields)
-  (pcase-let* ((`(,_branch ,title ,harness ,state) widths)
-               (`(,subject ,harness-id ,harness-name (,label . ,face) ,activity ,reason) fields)
-               (chip (concat " " label " ")))
-    (concat lead "  "
-            (bndos-task--cell-text subject title)
-            "  "
-            (if (equal harness-id harness-name)
-                (bndos-task--cell-text harness-name harness 'shadow)
-              (propertize (bndos-task--pad-cell harness-name harness)
-                          'face 'shadow 'help-echo harness-id))
-            "  " (propertize chip 'face face 'help-echo reason)
-            (make-string (+ 2 (- state (string-width chip))) ?\s)
-            (propertize (or (bndos-task--view-time activity) "—") 'face 'shadow)
-            (when (and (equal label "Failed") reason)
-              (propertize (concat "  " (bndos-task-view-line reason)) 'face 'warning)))))
+  (pcase-let* ((`(,_branch ,title ,harness ,state ,git ,access) widths)
+               (`(,subject ,agent (,label . ,face) ,activity ,changes ,permission ,_ ,_) fields)
+               (chip (propertize (concat " " label " ") 'face face))
+               (pulse (and (eq face 'bndos-task-view-working)
+                           (propertize "·" 'face face 'bndos-task-clock 'pulse)))
+               (time (and activity (ignore-errors (float-time (date-to-time activity)))))
+               (git-text (and changes (bndos-task--git-text changes))))
+    (concat lead "  " (bndos-task--cell-text subject title)
+            (when harness
+              (concat "  " (bndos-task--cell-text agent harness 'bndos-task-view-idle)))
+            "  " (bndos-task--pad-cell (concat chip pulse) state)
+            "  " (if time (propertize "    " 'bndos-task-clock time)
+                   (bndos-task--cell-text nil 4))
+            (when git
+              (concat "  " (if (and git-text (not (string-empty-p git-text)))
+                               (bndos-task--pad-cell git-text git)
+                             (bndos-task--cell-text nil git))))
+            (when (and access permission)
+              (concat "  " (propertize (car permission) 'face (cdr permission)))))))
 
 (defun bndos-task--view-task (row prefix continuation widths repo &optional earlier)
   (let* ((key (plist-get row :key))
@@ -635,10 +779,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                     `((bndos-project . ,repo))))
          (folded (bndos-task--folded-p 'bndos-task key parents t))
          (details (unless folded (bndos-task--details row)))
-         ;; Retain only visible dependencies. Git and review changes can't
-         ;; invalidate a closed row, and closed details are never formatted.
-         (fields (list widths prefix continuation earlier folded details branch session-id
-                       bndos-task--view-date columns))
+         (fields (list widths prefix continuation earlier folded details branch session-id columns))
          (cached (and bndos-task--rendered-rows (gethash key bndos-task--rendered-rows)))
          (entry
           (if (equal fields (car cached))
@@ -651,10 +792,14 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                      widths
                      (bndos-task--pad-cell
                       (concat (propertize prefix 'face 'shadow)
-                              (propertize (bndos-task-view-line branch) 'face 'bold))
+                              (propertize (bndos-task-view-line branch) 'face
+                                          (if (or earlier (equal (car (nth 2 columns)) "No agent"))
+                                              'bndos-task-view-idle 'bndos-task-view-branch)))
                       (car widths))
                      columns)
-                    nil 'bndos-task-key key 'bndos-task-bound-session-id session-id :help-echo branch)
+                    nil 'bndos-task-key key 'bndos-task-bound-session-id session-id
+                    'bndos-task-row-help (bndos-task--row-help branch session-id columns)
+                    :help-echo #'bndos-task--help-echo)
                    (vui-newline)
                    (cl-loop for (label . value) in details
                             unless (equal value "")
@@ -699,7 +844,9 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                                   (bndos-task--row-text widths lead fields) nil
                                   'bndos-task-session (list :id id :cwd cwd)
                                   'bndos-task-review-parent task
-                                  'bndos-task-session-id id :help-echo cwd)
+                                  'bndos-task-session-id id
+                                 'bndos-task-row-help (bndos-task--row-help cwd id fields)
+                                  :help-echo #'bndos-task--help-echo)
      (vui-newline)
      (unless bndos-task--dashboard-view
        (bndos-task--view-children id widths (or child-indent "       ") (or depth 2) task)))))
@@ -715,6 +862,32 @@ opens unseen for it.  In a pr-review buffer, its own tree."
            for project = (plist-get group :project)
            when (equal repo (file-name-as-directory (plist-get project :repo)))
            return project))
+
+(defun bndos-task--project-chips (rows sessions)
+  (let ((counts (make-hash-table :test #'eq))
+        (seen (make-hash-table :test #'equal)))
+    (cl-labels ((count-session
+                 (session &optional task)
+                 (let ((id (or (plist-get session :id) (plist-get task :session_id))))
+                   (unless (and id (gethash id seen))
+                     (let ((face (cdr (bndos-task--chip (bndos-task--row-state session task)))))
+                       (cl-incf (gethash face counts 0)))
+                     (when id
+                       (puthash id t seen)
+                       (dolist (child (cdr (assoc id bndos-task--children-by-parent)))
+                         (count-session child)))))))
+      (dolist (row rows)
+        (let ((task (bndos-task-get row :record :scindo)))
+          (count-session (plist-get task :session) task)))
+      (mapc #'count-session sessions))
+    (cl-loop for (face label) in '((bndos-task-view-waiting "waiting")
+                                  (bndos-task-view-working "working")
+                                  (bndos-task-view-failed "failed")
+                                  (bndos-task-view-limited "limited")
+                                  (bndos-task-view-done "done"))
+             for count = (gethash face counts 0)
+             when (> count 0)
+             collect (vui-text (format " %d %s " count label) :face face))))
 
 (defun bndos-task--view-project (repo all sessions widths)
   "Render the branch tree and standalone SESSIONS for REPO."
@@ -735,13 +908,13 @@ opens unseen for it.  In a pr-review buffer, its own tree."
      (bndos-task--section-heading 1 'bndos-project repo folded
                                  (concat "  " (file-name-nondirectory (directory-file-name repo)))
                                  'bndos-task-view-heading :help-echo repo)
-     (vui-text (if (zerop active)
-                   (format "  0 active · %d earlier" earlier-count)
-                 (format "  %d active" active))
-       :face 'shadow)
+     (when (> active 0)
+       (vui-text (format "  %d active" active) :face 'bndos-task-view-idle))
+     (when-let* ((chips (bndos-task--project-chips rows sessions)))
+       (vui-fragment (vui-space 1) chips))
+     (when (and (zerop active) shown-earlier)
+       (vui-text (format "  %d earlier" shown-earlier) :face 'bndos-task-view-idle))
      (vui-newline)
-     (when (and (zerop active) (> earlier-count 0))
-       (vui-fragment (vui-text "    No active tasks" :face 'shadow) (vui-newline)))
      (unless folded
        (bndos-task--view-project-body repo rows earlier sessions shown-earlier widths
                                       (and (plist-member project :earlier_count) page))))))
@@ -820,14 +993,16 @@ opens unseen for it.  In a pr-review buffer, its own tree."
        (vui-newline)))))
 
 (defun bndos-task--view-column-headings (widths &optional location)
-  (pcase-let ((`(,branch ,title ,harness ,state) widths))
+  (pcase-let ((`(,branch ,title ,harness ,state ,git ,_) widths)
+              (face 'bndos-task-view-idle))
     (vui-fragment
-     (vui-text (bndos-task--pad-cell (concat "    " (or location "Branch")) branch) :face 'shadow) (vui-space 2)
-     (bndos-task--cell "Session" title 'shadow) (vui-space 2)
-     (bndos-task--cell "Harness" harness 'shadow) (vui-space 2)
-     (bndos-task--cell "State" state 'shadow) (vui-space 2)
-     (vui-text "Activity" :face 'shadow) (vui-newline))))
-
+     (vui-text (bndos-task--pad-cell (concat "    " (or location "Branch")) branch) :face face)
+     (vui-space 2) (bndos-task--cell "Session" title face)
+     (when harness (vui-fragment (vui-space 2) (bndos-task--cell "Agent" harness face)))
+     (vui-space 2) (bndos-task--cell " State" state face)
+     (vui-space 2) (bndos-task--cell "Age" 4 face)
+     (when git (vui-fragment (vui-space 2) (bndos-task--cell "Git" git face)))
+     (vui-newline))))
 
 (defun bndos-task--session-in-project-p (session repo)
   ;; Scindo returns canonical paths. Walking the filesystem to compare them
@@ -878,21 +1053,29 @@ opens unseen for it.  In a pr-review buffer, its own tree."
           (when section (goto-char (oref section start))))))
     (point)))
 
-(defun bndos-task--column-widths (width &optional sessions-only)
-  (let* ((harness (min 14 (max 7 (- width 73))))
+(defun bndos-task--column-widths (width &optional sessions-only git access)
+  (let* ((compact (and (< width 88) (or git access)))
+         (git-width (and git (if (>= width 96) 15 12)))
+         (harness (unless compact (if (>= width 96) 10 6)))
          (state 10)
-         ;; Activity takes eight columns and the four gaps take eight more.
-         ;; Reserve the Session heading before allocating space to branches.
-         (subject-width (max 21 (- width harness state 16)))
-         (branch-limit (if sessions-only (max 14 (/ width 4)) 32))
-         (branch (min 32 branch-limit (- subject-width 7))))
-    (list branch (min 46 (- subject-width branch)) harness state)))
+         ;; Four columns for age, six between the four mandatory columns.
+         (subject-width (max 19 (- width state 10
+                                   (if harness (+ harness 2) 0)
+                                   (if git (+ git-width 2) 0)
+                                   (if access 13 0))))
+         (branch-limit (cond (sessions-only (max 14 (/ width 4)))
+                             (compact (/ subject-width 2))
+                             ((>= width 96) 36)
+                             (t 32)))
+         (branch (min branch-limit (- subject-width 7))))
+    (list branch (min 43 (- subject-width branch)) harness state git-width access)))
 
 (defun bndos-task--history-parts (width)
-  (let ((widths (bndos-task--column-widths width t))
-        (sessions (sort (copy-sequence bndos-task--view-sessions)
+  (let* ((sessions (sort (copy-sequence bndos-task--view-sessions)
                         (lambda (a b)
-                          (string> (plist-get a :updated_at) (plist-get b :updated_at))))))
+                          (string> (plist-get a :updated_at) (plist-get b :updated_at)))))
+         (widths (bndos-task--column-widths
+                  width t nil (seq-some (lambda (session) (bndos-task--access session nil)) sessions))))
     (list (cons 'history
                 (vui-fragment
                  (vui-newline)
@@ -969,31 +1152,46 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                                      (or (plist-get session :pending) (plist-get session :canvases)))
                            append (bndos-task-view-attention
                                    session (plist-get session :id)
-                                   (abbreviate-file-name (plist-get session :cwd))))))
-         (widths (bndos-task--column-widths width)))
+                                   (if-let* ((project (seq-find
+                                                       (lambda (path) (bndos-task--session-in-project-p session path))
+                                                       by-specificity)))
+                                       (file-name-nondirectory (directory-file-name project))
+                                     (file-name-nondirectory (directory-file-name (plist-get session :cwd))))))))
+         (access (or (seq-some (lambda (row)
+                                 (let ((task (bndos-task-get row :record :scindo)))
+                                   (bndos-task--access (plist-get task :session) task)))
+                               rows)
+                     (seq-some (lambda (session) (bndos-task--access session nil))
+                               (append bndos-task--view-sessions bndos-task--global-children
+                                       bndos-task--visible-sessions))))
+         (widths (bndos-task--column-widths
+                  width nil
+                  (seq-some (lambda (row)
+                              (bndos-task--git-changes (bndos-task-get row :record :scindo)))
+                            rows)
+                  access)))
     (append
      (list
       (cons 'header
             (vui-fragment
              (vui-newline)
-             (vui-space 2) (vui-text "Sessions" :face 'bndos-task-view-title) (vui-newline)
-             (vui-text (concat "  " (if repo (file-name-nondirectory (directory-file-name repo))
-                                     "All projects")) :face 'shadow)
+             (vui-space 2) (vui-text (if repo "Tasks" "All projects") :face 'bndos-task-view-title)
              (vui-newline) (vui-newline)
              (when attention
                (let ((folded (bndos-task--folded-p 'bndos-attention nil nil nil)))
                  (vui-fragment
                   (bndos-task--section-heading 1 'bndos-attention nil folded
-                                              "  Needs your attention" 'bndos-task-view-heading)
-                  (vui-text (format "  %d" (length attention)) :face 'shadow)
-                  (vui-newline) (unless folded attention)))))))
+                                              (format "  Needs you (%d) " (length attention))
+                                              'bndos-task-view-waiting)
+                  (vui-newline) (if folded (vui-newline) attention)))))))
      (cl-loop for project in projects
               collect (cons project
                             (bndos-task--view-project project (cdr (assoc project groups))
                                                      (cdr (assoc project sessions)) widths)))
      (when standalone
        (let ((folded (bndos-task--folded-p 'bndos-sessions nil nil nil))
-             (session-widths (bndos-task--column-widths width t)))
+             (session-widths (if (>= width 96) widths
+                               (bndos-task--column-widths width t nil access))))
          (list (cons 'standalone
                      (vui-fragment
                       (bndos-task--section-heading 1 'bndos-sessions nil folded "  Standalone sessions"
@@ -1009,8 +1207,11 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                              (> (or (plist-get (bndos-task--project-row project) :earlier_count) 0) 0))
                            projects))
        (list (cons 'empty
-                   (vui-fragment (vui-text "  No sessions or tasks yet.  + starts a task." :face 'shadow)
-                                 (vui-newline))))))))
+                   (vui-fragment
+                    (vui-newline)
+                    (vui-text "  No tasks yet" :face 'bold) (vui-newline)
+                    (vui-text "  Press + to start a task." :face 'bndos-task-view-idle)
+                    (vui-newline))))))))
 
 (vui-defcomponent bndos-task-view (tree)
   :render tree)
@@ -1058,6 +1259,96 @@ opens unseen for it.  In a pr-review buffer, its own tree."
          (bndos-task--schedule-view t))
         (bndos-task--view-dirty (bndos-task--schedule-view))))
 
+(defun bndos-task--age (time now)
+  "Return the relative age of TIME and its next change, measured at NOW."
+  (let* ((age (max 0 (- now time)))
+         (unit (cond ((< age 3600) '(60 . "m"))
+                     ((< age 86400) '(3600 . "h"))
+                     ((< age 604800) '(86400 . "d"))
+                     (t '(604800 . "w"))))
+         (count (floor age (car unit))))
+    (cons (if (zerop count) "now" (format "%d%s" count (cdr unit)))
+          (+ time (* (1+ count) (car unit))))))
+
+(defun bndos-task--cancel-clock ()
+  (when bndos-task--clock-timer
+    (cancel-timer bndos-task--clock-timer)
+    (setq bndos-task--clock-timer nil)))
+
+(defun bndos-task--clock-window-change (_window)
+  (bndos-task--refresh-clock))
+
+(defun bndos-task--refresh-clock (&optional buffer)
+  "Update visible clocks and schedule their next change without repainting rows."
+  (when-let* ((target (or buffer (current-buffer)))
+              ((buffer-live-p target)))
+    (with-current-buffer target
+      (bndos-task--cancel-clock)
+      (when (get-buffer-window target 'visible)
+        (let* ((now (float-time))
+               (phase (floor now 0.8))
+               deadline)
+          (with-silent-modifications
+            (cl-loop for pos = (point-min) then end
+                     while (< pos (point-max))
+                     for end = (next-single-property-change pos 'bndos-task-clock nil (point-max))
+                     for value = (get-text-property pos 'bndos-task-clock)
+                     when (and value (not (invisible-p pos)))
+                     do
+                     (pcase-let* ((`(,text . ,next)
+                                   (if (eq value 'pulse)
+                                       (cons (propertize (if (cl-evenp phase) "●" "·")
+                                                         'face 'bndos-task-view-working)
+                                             (* (1+ phase) 0.8))
+                                     (pcase-let ((`(,age . ,boundary) (bndos-task--age value now)))
+                                       (cons (propertize (bndos-task--pad-cell age 4)
+                                                         'face 'bndos-task-view-idle)
+                                             boundary)))))
+                       (unless (equal-including-properties text (get-text-property pos 'display))
+                         (put-text-property pos end 'display text))
+                       (setq deadline (if deadline (min deadline next) next)))))
+          (when deadline
+            (setq bndos-task--clock-timer
+                  (run-at-time (max 0.05 (- deadline now)) nil
+                               #'bndos-task--refresh-clock target))))))))
+
+(defun bndos-task--update-footer ()
+  (let* ((section (magit-current-section))
+         (type (and section (oref section type)))
+         (line (line-beginning-position))
+         (standalone (get-text-property line 'bndos-task-session-id))
+         (task (and (not standalone)
+                    (or (and (eq type 'bndos-task) (oref section value))
+                        (bndos-task--key-at-point-or-nil))))
+         (bound (and task (bndos-task-get (bndos-task-store-peek task) :session :id)))
+         (hints
+          (cond
+           ((button-at (point)) '(("RET" . "choose") ("C-c C-f" . "next action")))
+           ((eq type 'bndos-project) '(("RET" . "open project") ("TAB" . "fold") ("+" . "start")))
+           (task (append '(("RET" . "review") ("TAB" . "details"))
+                         (if bound '(("v" . "agent") ("c" . "canvas")) '(("v" . "start agent")))
+                         '(("K" . "stack"))))
+           (standalone (append (if (get-text-property line 'bndos-task-review-parent)
+                                   '(("RET" . "review") ("v" . "agent"))
+                                 '(("RET" . "agent")))
+                               '(("c" . "canvas") ("L" . "session"))))
+           ((memq type '(bndos-earlier bndos-attention bndos-sessions)) '(("TAB" . "fold")))
+           (bndos-task--dashboard-view '(("L" . "session")))
+           (t '(("+" . "start"))))))
+    (unless (equal hints bndos-task--footer-hints)
+      (setq bndos-task--footer-hints hints)
+      (force-mode-line-update))))
+
+(defun bndos-task--footer ()
+  (concat "  "
+          (mapconcat (lambda (hint)
+                       (concat (propertize (car hint) 'face 'bndos-task-view-key) " " (cdr hint)))
+                     (append (or bndos-task--footer-hints '(("+" . "start")))
+                             (list (cons (if (eq (key-binding (kbd "g r")) #'bndos/task-dashboard-refresh)
+                                             "g r" "g")
+                                         "refresh")))
+                     "    ")))
+
 (defun bndos-task--unmount-view ()
   (when bndos-task--view-instances
     (mapc #'vui-unmount bndos-task--view-instances)
@@ -1065,6 +1356,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
 
 (defun bndos-task--stop-view ()
   (when bndos-task--view-timer (cancel-timer bndos-task--view-timer))
+  (bndos-task--cancel-clock)
   (bndos-task--unmount-view))
 
 (defun bndos-task--update-delay ()
@@ -1183,7 +1475,6 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   (let* ((width (bndos-task--current-view-width))
          (problem (if (bndos-task-api-outdated-p) bndos-task-api-outdated-message
                     bndos-task--problem))
-         (bndos-task--view-date (format-time-string "%F"))
          (bndos-task--next-rendered-rows (make-hash-table :test #'equal))
          ;; Planning can be interrupted by incoming input. Once a plan is
          ;; ready, commit it as one change so sections and text stay in sync.
@@ -1196,12 +1487,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                    (equal problem bndos-task--rendered-problem))
         (setq bndos-task--rendered-problem problem
               header-line-format
-              (if problem
-                  (propertize (concat " " problem) 'face 'warning)
-                (propertize (if bndos-task--dashboard-view
-                                "  L Session   g r refresh   q close"
-                              "  L Session   K Stack   RET review   TAB details   v agent   c canvas   + start")
-                            'face 'shadow))))
+              (when problem (propertize (concat " " problem) 'face 'warning))))
       (unless (and bndos-task--view-instances
                    (equal-including-properties parts bndos-task--rendered-parts))
         (bndos-task--render parts))
@@ -1252,6 +1538,8 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                   (repo (oref earlier value))
                   ((not (gethash repo bndos-task--earlier-pages))))
         (bndos-task--fetch-earlier repo))))
+  (bndos-task--update-footer)
+  (bndos-task--refresh-clock)
   (run-hooks 'bndos-task-dashboard-render-hook))
 
 (defun bndos-task--heading-position (key &optional property)

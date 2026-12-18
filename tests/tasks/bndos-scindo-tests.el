@@ -73,7 +73,7 @@
         (should-not (bndos-task-api-outdated-p))
         (should (= changes 2))
         (bndos-task-dashboard-accept-view nil)
-        (should-not (string-search bndos-task-api-outdated-message header-line-format))
+        (should-not header-line-format)
         (bndos-task-api-check-version)
         (should (bndos-task-api-outdated-p))
         (should (= changes 3))
