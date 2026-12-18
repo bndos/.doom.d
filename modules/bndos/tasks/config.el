@@ -22,7 +22,8 @@
   :commands (bndos/task-dashboard bndos/task-dashboard-all bndos/task-select bndos/task-start bndos/task-review-here
              bndos/task-review-tree
              bndos/task-agent-here bndos/task-adopt bndos/task-set-parent bndos/task-add-project
-             bndos/task-project-config bndos/task-session-config bndos/task-teardown))
+             bndos/task-project-config bndos/task-session-config bndos/task-teardown
+             bndos/scindo-permission-limit))
 
 (use-package! bndos-task-canvas
   :commands bndos/task-canvas)

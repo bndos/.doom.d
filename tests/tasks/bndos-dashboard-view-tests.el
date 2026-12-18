@@ -244,7 +244,7 @@
   (let* ((repo "/gateway/")
          (branch "feature/a-branch-name-longer-than-the-display")
          (session '(:id "agent" :title "Run checks" :state "working"
-                    :permission_level "full" :last_message "First line\nSecond line"))
+                    :permission_level "full" :permission_ceiling "guarded" :last_message "First line\nSecond line"))
          (task (append (bndos-test-view-task "release" repo branch "main" session)
                        '(:changes (:ahead 3 :behind 2 :dirty :false))))
          (snapshot (list (list :project (list :repo repo) :tasks (list task))))
@@ -255,6 +255,8 @@
       (goto-char (bndos-task--heading-position "release"))
       (should (search-forward "Full access" (line-end-position) t))
       (should (eq (get-text-property (1- (point)) 'font-lock-face) 'bndos-task-view-full-access))
+      (should (search-forward "Guarded next turn" (line-end-position) t))
+      (should (eq (get-text-property (1- (point)) 'font-lock-face) 'bndos-task-view-idle))
       (move-beginning-of-line nil)
       (should (search-forward "+3 −2 clean" (line-end-position) t))
       (let ((help (bndos-task--help-echo nil (current-buffer) (1- (point)))))
@@ -264,10 +266,28 @@
       (bndos-task--update-footer)
       (should (string-search "RET review" (bndos-task--footer)))
       (should (string-search "c canvas" (bndos-task--footer))))
-    (should (equal (bndos-task--access '(:permission_level "full" :permission_ceiling "guarded") nil)
-                   '("Clamped" . bndos-task-view-idle)))
+    (should (equal (bndos-task--access nil '(:permission_level "guarded" :permission_ceiling "ask"))
+                   "Ask next turn"))
     (should-not (bndos-task--access '(:permission_level "guarded" :permission_ceiling "guarded") nil))
-    (should (equal (car (bndos-task--access '(:permissions "full_auto") nil)) "Full access"))))
+    (should-not (bndos-task--access '(:permission_level "ask" :permission_ceiling "full") nil))
+    (should (equal (bndos-task--access '(:permissions "full_auto") nil) "Full access"))))
+
+(ert-deftest bndos-dashboard-view-permission-notices ()
+  (dolist (kind '("permission_level_set" "permission_warning"))
+    (should (equal (bndos-task--latest-output (list (list :type kind :warning "Owner limit")))
+                   "Owner limit"))
+    (should-not (bndos-task-agent-permission-line (list :type kind))))
+  (should (equal (bndos-task-agent-permission-line
+                  '(:type "automatic_permission" :policy "full_auto" :option_id "yes"
+                    :tool_call (:title "Edit fixture")))
+                 "Approved automatically: Edit fixture"))
+  (should (equal (bndos-task-agent-permission-line
+                  '(:type "automatic_permission" :policy "full_auto" :option_id "yes"))
+                 "Approved automatically: Tool call"))
+  (should-not (bndos-task-agent-permission-line
+               '(:type "automatic_permission" :policy "full_auto" :option_id :null)))
+  (should-not (bndos-task-agent-permission-line
+               '(:type "automatic_permission" :policy "deny" :option_id "no"))))
 
 (ert-deftest bndos-dashboard-view-clock-and-output-tail ()
   (should (equal (bndos-task--age 100 100) '("now" . 160)))
@@ -377,6 +397,7 @@
 
 (ert-deftest bndos-dashboard-compact-loads-earlier-pages-and-details-on-expand ()
   (let ((bndos-task--snapshot nil)
+        (bndos-task-api--features nil)
         (bndos-task-store--rows (make-hash-table :test #'equal))
         (snapshot (json-parse-string
                    "{\"projects\":{\"p\":{\"id\":\"p\",\"repo\":\"/test\",\"earlier_count\":2}},\"tasks\":{\"a\":{\"id\":\"a\",\"project_id\":\"p\",\"repo\":\"/test\",\"branch\":\"active\"}},\"sessions\":{}}"))

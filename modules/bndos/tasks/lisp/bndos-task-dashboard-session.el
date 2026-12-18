@@ -179,9 +179,11 @@
                                   (list :text prompt :config (list :model model))))
       (let ((result (bndos-task-api-request "PUT" (concat path "/config")
                                             (list :model model) :headers '("X-Session-Client: Emacs"))))
-        (message "%s · %s" model
+        (bndos-task-agent-report-result
+         (format "%s · %s" model
                  (if (member "model" (plist-get result :applies_on_resume))
                      "takes effect on resume" "saved for future turns"))
+         result)
         result))))
 
 (defun bndos-task-session-model-next-prompt ()

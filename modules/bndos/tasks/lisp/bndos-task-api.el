@@ -93,14 +93,22 @@
 (defvar bndos-task-api-compatibility-hook nil
   "Run when the session manager's compatibility warning changes.")
 
+(defvar bndos-task-api-features-hook nil
+  "Run when the session manager advertises a different set of features.")
+
 (defvar bndos-task-api--outdated-manager nil)
 (defvar bndos-task-api--version-probe nil)
+(defvar bndos-task-api--features nil)
 
 (defun bndos-task-api--manager ()
   (cons bndos-task-service-url (expand-file-name bndos-task-service-state-directory)))
 
 (defun bndos-task-api-outdated-p ()
   (equal bndos-task-api--outdated-manager (bndos-task-api--manager)))
+
+(defun bndos-task-api-feature-p (feature)
+  (and (equal (car bndos-task-api--features) (bndos-task-api--manager))
+       (member feature (cdr bndos-task-api--features))))
 
 (defun bndos-task-api--set-outdated (manager outdated)
   (when (and (equal manager (bndos-task-api--manager))
@@ -202,13 +210,22 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
      "GET" "/v1/version" nil
      :callback
      (lambda (value problem)
-       (when (eq probe bndos-task-api--version-probe)
+       (when (and (eq probe bndos-task-api--version-probe)
+                  (equal manager (bndos-task-api--manager)))
+         (unless problem
+           (let ((features (cons manager (plist-get value :features))))
+             (unless (equal features bndos-task-api--features)
+               (setq bndos-task-api--features features)
+               (run-hooks 'bndos-task-api-features-hook))))
          (cond
           ((and (not problem) (integerp (plist-get value :api_revision)))
            (bndos-task-api--set-outdated
             manager (< (plist-get value :api_revision) bndos-task-api--minimum-revision)))
           ;; Builds with session roles predate the version endpoint.
           ((and problem (string-prefix-p "Scindo HTTP 404:" problem))
+           (when (equal manager (car bndos-task-api--features))
+             (setq bndos-task-api--features nil)
+             (run-hooks 'bndos-task-api-features-hook))
            (bndos-task-api-request
             "GET" "/v1/harnesses" nil :probe t
             :callback
@@ -216,6 +233,19 @@ With CALLBACK, call it asynchronously with (VALUE ERROR)."
               (let ((missing (equal error "Scindo HTTP 404: ")))
                 (when (and (eq probe bndos-task-api--version-probe) (or (not error) missing))
                   (bndos-task-api--set-outdated manager missing))))))))))))
+
+(defun bndos-task-api-permission-settings (&optional repo callback)
+  "Read the effective limit for REPO or the global limit."
+  (bndos-task-api-request "GET"
+                          (if repo (concat "/v1/config?repo=" (bndos-task-api-segment repo))
+                            "/v1/config")
+                          nil :callback callback))
+
+(defun bndos-task-api-set-permission-limit (repo level)
+  "Set REPO's limit, or the global limit if REPO is nil.
+A nil LEVEL clears the override."
+  (bndos-task-api-request "PUT" "/v1/config"
+                          (list :repo repo :max_permissions level)))
 
 (defun bndos-task-api-project (action repo &rest fields)
   (bndos-task-api-request "POST" "/v1/projects/operations"

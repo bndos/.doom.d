@@ -28,6 +28,24 @@
                               (bndos-task-get record :agent :model-actual)))
                " · "))
 
+(defun bndos-task-agent-permission-line (event)
+  "Return the transcript line for a permission EVENT, if it has one."
+  (pcase (plist-get event :type)
+    ((or "permission_level_set" "permission_warning")
+     (let ((warning (plist-get event :warning)))
+       (and (stringp warning) warning)))
+    ("automatic_permission"
+     (when (and (equal (plist-get event :policy) "full_auto")
+                (stringp (plist-get event :option_id)))
+       (let ((title (bndos-task-get event :tool_call :title)))
+         (format "Approved automatically: %s"
+                 (if (and (stringp title) (not (string-blank-p title))) title "Tool call")))))))
+
+(defun bndos-task-agent-report-result (text result)
+  "Display TEXT and any permission warnings in RESULT.
+The ACP bridge delivers the corresponding journal lines to the shell."
+  (message "%s" (string-join (cons text (plist-get result :warnings)) "\n")))
+
 (defun bndos-task-agent--config (id)
   (agent-shell-make-agent-config
    :identifier 'scindo-sessions :mode-line-name "Scindo" :buffer-name "Scindo"

@@ -77,6 +77,15 @@ when their working directory matches a registered checkout.
 On a task row, =RET= opens the review and =o= switches to its worktree.
 =v= opens agent-shell, =c= opens the session canvas, and =!= answers the
 selected session's harness permission in either dashboard.
+Run =M-x bndos/scindo-permission-limit= to set the daemon's global limit or
+override it for the current project. Choose =inherit= to remove a project
+override, or =default= to restore the global default of =guarded=. A project
+header shows its effective limit when it differs from =guarded=. Press
+=g r= after changing a limit through the daemon CLI. The dashboard shows
+=Full access= for a session running at that level, and names the next
+turn's limit when it is lower. Agent-shell records permission warnings
+and automatic approvals in the transcript.
+
 If the agent-shell connection closes, press =v= again to attach to the
 same session. Emacs carries over unsent input.
 In the earlier section, =w= restores an eligible checkout and =x= archives
