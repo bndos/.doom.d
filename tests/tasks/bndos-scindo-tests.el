@@ -76,7 +76,7 @@
                 (should (equal (plist-get (bndos-task-api-permission-settings repo) :global_max_permissions)
                                "full"))
                 (should (has-text dashboard "Ask limit"))
-                (should (has-text dashboard "Full access · Ask next turn"))
+                (should (has-text dashboard "Full access limited"))
                 (let* ((snapshot (bndos-task-api-request "GET" (bndos-task--dashboard-path "/v1/dashboard" repo)
                                                           nil :native t))
                        (task-row (gethash (plist-get task :id) (gethash "tasks" snapshot)))
@@ -120,6 +120,39 @@
             (when (buffer-live-p buffer) (kill-buffer buffer)))
           (bndos-task-api-set-permission-limit (directory-file-name repo) nil)
           (bndos-task-api-set-permission-limit nil nil))))))
+
+(ert-deftest bndos-scindo-dashboard-shows-streaming-latest ()
+  (bndos-test-with-repo repo
+    (bndos-test-scindo-register repo)
+    (let* ((session (bndos-task-api-request "POST" "/v1/sessions"
+                                           (list :cwd repo :harness "fault" :title "Streaming checks")))
+           (id (plist-get session :id))
+           (base (concat "/v1/sessions/" id))
+           dashboard)
+      (unwind-protect
+          (save-window-excursion
+            (setq dashboard (bndos-task--open-dashboard repo))
+            (bndos-task-api-request "POST" (concat base "/prompts") '(:text "stress-stream 32"))
+            (should
+             (bndos-proc-wait
+              (lambda ()
+                (with-current-buffer dashboard
+                  (when-let* ((text (bndos-task-activity-text id))
+                              ((string-search "Update " text))
+                              (row (bndos-task--heading-position id 'bndos-task-session-id)))
+                    (save-excursion
+                      (goto-char row)
+                      (when-let* ((slot (text-property-search-forward 'bndos-task-latest)))
+                        (string-search "Update " (get-text-property (prop-match-beginning slot) 'display)))))))
+              15))
+            (bndos-task-api-request "POST" (concat base "/lifecycle") '(:action "stop" :force t))
+            (should (bndos-proc-wait
+                     (lambda ()
+                       (with-current-buffer dashboard
+                         (and (string-search "Stopped" (buffer-string))
+                              (not (bndos-task-activity-text id))))) 12)))
+        (bndos-task-watch-mode -1)
+        (when (buffer-live-p dashboard) (kill-buffer dashboard))))))
 
 (ert-deftest bndos-scindo-synchronous-actions-time-out-on-a-stalled-manager ()
   ;; The kernel accepts connections, but this server sends no HTTP response.
@@ -170,7 +203,7 @@
         (should-not (bndos-task-api-outdated-p))
         (should (= changes 2))
         (bndos-task-dashboard-accept-view nil)
-        (should-not header-line-format)
+        (should (string-search "Task / session" header-line-format))
         (bndos-task-api-check-version)
         (should (bndos-task-api-outdated-p))
         (should (= changes 3))
