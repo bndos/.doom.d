@@ -380,8 +380,6 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   "Sticky dashboard column labels." :group 'bndos-task)
 (defface bndos-task-view-quiet-button '((t :inherit shadow :underline t))
   "Links to quiet projects." :group 'bndos-task)
-(defface bndos-task-view-waiting-mark '((t :inherit warning :weight bold))
-  "Waiting state in the task list." :group 'bndos-task)
 (defface bndos-task-view-working '((t :inherit font-lock-type-face))
   "Sessions doing work." :group 'bndos-task)
 (defface bndos-task-view-waiting '((t :inherit warning :weight bold :inverse-video t))
@@ -394,6 +392,22 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   "Stopped or idle sessions and secondary text." :group 'bndos-task)
 (defface bndos-task-view-done '((t :inherit success))
   "Finished tasks and merged branches." :group 'bndos-task)
+(defface bndos-task-view-working-pill '((t :inherit bndos-task-view-working :inverse-video t))
+  "Working state pill." :group 'bndos-task)
+(defface bndos-task-view-working-pulse '((t :inherit bndos-task-view-working-pill :weight bold))
+  "Working state pill during the brighter phase of its pulse." :group 'bndos-task)
+(defface bndos-task-view-failed-pill '((t :inherit error :inverse-video t :weight normal))
+  "Failed state pill." :group 'bndos-task)
+(defface bndos-task-view-limited-pill '((t :inherit bndos-task-view-limited :inverse-video t))
+  "Limited state pill." :group 'bndos-task)
+(defface bndos-task-view-done-pill '((t :inherit (bndos-task-view-done hl-line)))
+  "Done or merged state pill." :group 'bndos-task)
+(defface bndos-task-view-idle-pill '((t :inherit (hl-line default)))
+  "Muted pill for an idle or stopped session." :group 'bndos-task)
+(defface bndos-task-view-no-agent-pill
+  '((((background dark)) :inherit (font-lock-doc-face hl-line) :weight normal)
+    (t :inherit (shadow hl-line)))
+  "Quiet pill for a task without an agent." :group 'bndos-task)
 (defface bndos-task-view-full-access '((t :inherit warning))
   "Sessions with full access." :group 'bndos-task)
 (defface bndos-task-view-access-chip '((t :inherit (bndos-task-view-full-access hl-line) :weight bold))
@@ -644,10 +658,12 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                             'bndos-task-limit-help
                             (format "Permission limit applies next turn (%s)" ceiling)))))))
 
+(defconst bndos-task--state-pill-width 10)
+
 (defun bndos-task--state-width (session task)
-  (when-let* ((access (bndos-task--access session task)))
-    (+ (string-width (car (bndos-task--chip (bndos-task--row-state session task))))
-       (string-width access) 4)))
+  (if-let* ((access (bndos-task--access session task)))
+      (+ bndos-task--state-pill-width 1 (string-width access))
+    bndos-task--state-pill-width))
 
 (defun bndos-task--git-changes (task)
   (or (plist-get task :changes) (bndos-task-get task :git :changes)))
@@ -780,15 +796,18 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   (cond ((stringp message) message)
         ((listp message) (or (plist-get message :text) (plist-get message :title)))))
 
-(defun bndos-task--state-mark (label face)
-  (cond
-   ((eq face 'bndos-task-view-working)
-    (propertize "●" 'face face 'bndos-task-clock 'pulse))
-   ((eq face 'bndos-task-view-waiting) "◆")
-   ((eq face 'bndos-task-view-failed) "✕")
-   ((eq face 'bndos-task-view-done) "●")
-   ((equal label "No agent") "–")
-   (t "○")))
+(defun bndos-task--state-pill (label face)
+  (let ((pill-face (pcase face
+                     ('bndos-task-view-working 'bndos-task-view-working-pill)
+                     ('bndos-task-view-waiting 'bndos-task-view-waiting)
+                     ('bndos-task-view-failed 'bndos-task-view-failed-pill)
+                     ('bndos-task-view-limited 'bndos-task-view-limited-pill)
+                     ('bndos-task-view-done 'bndos-task-view-done-pill)
+                     (_ (if (equal label "No agent") 'bndos-task-view-no-agent-pill
+                          'bndos-task-view-idle-pill)))))
+    (propertize (bndos-task--pad-cell (concat " " label) bndos-task--state-pill-width)
+                'face pill-face
+                'bndos-task-clock (and (eq face 'bndos-task-view-working) 'pulse))))
 
 (defun bndos-task--row-help (branch id fields)
   (pcase-let ((`(,subject ,agent ,_ ,activity ,changes ,permission ,message ,reason ,model) fields))
@@ -810,15 +829,9 @@ opens unseen for it.  In a pr-review buffer, its own tree."
   (pcase-let* ((`(,_name ,title ,harness ,state ,git ,latest ,gap) widths)
                (`(,subject ,agent (,label . ,face) ,activity ,changes ,permission ,message ,reason ,_) fields)
                (separator (make-string gap ?\s))
-               (mark (bndos-task--state-mark label face))
                (quiet (not (or id agent)))
-               (shown-face (cond (quiet 'bndos-task-view-idle)
-                                 ((eq face 'bndos-task-view-waiting) 'bndos-task-view-waiting-mark)
-                                 (t face)))
-               (status (concat (if (eq face 'bndos-task-view-working) mark
-                                 (propertize mark 'face shown-face))
-                               " " (propertize label 'face shown-face)
-                               (when permission (concat "  " permission))))
+               (status (concat (bndos-task--state-pill label face)
+                               (when permission (concat " " permission))))
                (time (and activity (ignore-errors (float-time (date-to-time activity)))))
                (git-text (and changes (bndos-task--git-text changes)))
                (working (eq face 'bndos-task-view-working))
@@ -1155,7 +1168,7 @@ opens unseen for it.  In a pr-review buffer, its own tree."
     (point)))
 
 (defun bndos-task--column-widths (width rows sessions)
-  (let ((subject 0) (harness 0) (git 0) (state 10)
+  (let ((subject 0) (harness 0) (git 0) (state bndos-task--state-pill-width)
         (gap (if (< width 84) 1 2)))
     (dolist (row rows)
       (let* ((task (bndos-task-get row :record :scindo))
@@ -1165,11 +1178,11 @@ opens unseen for it.  In a pr-review buffer, its own tree."
               harness (max harness (string-width
                                     (or (bndos-task--harness-label
                                          (or (plist-get session :harness) (plist-get task :agent))) "")))
-              state (max state (or (bndos-task--state-width session task) 0))
+              state (max state (bndos-task--state-width session task))
               git (max git (if changes (string-width (bndos-task--git-text changes)) 0)))))
     (dolist (session sessions)
       (setq harness (max harness (string-width (or (bndos-task--harness-label (plist-get session :harness)) "")))
-            state (max state (or (bndos-task--state-width session nil) 0))))
+            state (max state (bndos-task--state-width session nil))))
     (let* ((name (max 18 (min 36 (- width state 27))))
            (git-width (when (> git 0) (min (if (< width 76) 12 15) (max 3 git))))
            (room (- width name state 4 (* 2 gap) (if git-width (+ git-width gap) 0)))
@@ -1437,9 +1450,10 @@ opens unseen for it.  In a pr-review buffer, its own tree."
                      do
                      (pcase-let* ((`(,text . ,next)
                                    (if (eq value 'pulse)
-                                       (cons (propertize "●" 'face (if (cl-evenp phase)
-                                                                      'bndos-task-view-working
-                                                                    'bndos-task-view-idle))
+                                       (cons (propertize (buffer-substring-no-properties pos end) 'face
+                                                         (if (cl-evenp phase)
+                                                             'bndos-task-view-working-pill
+                                                           'bndos-task-view-working-pulse))
                                              (* (1+ phase) 0.8))
                                      (pcase-let ((`(,age . ,boundary) (bndos-task--age value now)))
                                        (cons (propertize (bndos-task--pad-cell age 4)
