@@ -82,6 +82,10 @@
     (add-hook 'kill-buffer-hook #'bndos-task-watch--stop-project nil t)
     (add-hook 'change-major-mode-hook #'bndos-task-watch--stop-project nil t)))
 
+(defun bndos-task-watch--sync-activity ()
+  (dolist (buffer (bndos-task--dashboard-buffers))
+    (with-current-buffer buffer (bndos-task-activity-sync))))
+
 (defun bndos-task-watch-check ()
   "Connect to the dashboard event stream and refresh standalone sessions."
   (condition-case nil
@@ -101,7 +105,9 @@
           (bndos-task-dashboard-refresh-sessions)))
     (file-error nil))
   (dolist (buffer (bndos-task--dashboard-buffers))
-    (with-current-buffer buffer (bndos-task-watch-project))))
+    (with-current-buffer buffer
+      (bndos-task-watch-project)
+      (bndos-task-activity-sync))))
 
 (define-minor-mode bndos-task-watch-mode
   "Follow Scindo tasks and report pending permissions."
@@ -109,14 +115,18 @@
   (if bndos-task-watch-mode
       (unless bndos-task-watch--timer
         (add-hook 'bndos-task-dashboard-snapshot-hook #'bndos-task-watch--consider)
+        (add-hook 'window-configuration-change-hook #'bndos-task-watch--sync-activity)
         (setq bndos-task-watch--timer (run-at-time 0 5 #'bndos-task-watch-check)))
     (remove-hook 'bndos-task-dashboard-snapshot-hook #'bndos-task-watch--consider)
+    (remove-hook 'window-configuration-change-hook #'bndos-task-watch--sync-activity)
     (when bndos-task-watch--timer (cancel-timer bndos-task-watch--timer))
     (let ((stream bndos-task-watch--stream))
       (setq bndos-task-watch--stream nil)
       (when (process-live-p stream) (delete-process stream)))
     (dolist (buffer (bndos-task--dashboard-buffers))
-      (with-current-buffer buffer (bndos-task-watch--stop-project)))
+      (with-current-buffer buffer
+        (bndos-task-watch--stop-project)
+        (bndos-task-activity-stop)))
     (setq bndos-task-watch--timer nil)))
 
 (provide 'bndos-task-watch)

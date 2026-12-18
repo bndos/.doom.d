@@ -104,6 +104,8 @@ json.dump({
     "stub": {"protocol": "acp", "program": "python3", "args": [peer, "acp"],
              "allowed_mcp": {"docs": {"transport": "http", "url": "https://fixture.example/mcp"}}},
     "canvas": {"protocol": "acp", "program": "python3", "args": [peer, "acp", scindo]},
+    "permission": {"protocol": "acp", "program": "python3", "args": [peer, "acp", "--permission-modes"],
+                   "allow_full_access": True, "full_access_mode": "agent-full-access"},
     "reviewer": {"protocol": "codex", "program": "python3", "args": [peer, "codex"]},
     "fault": {"protocol": "acp", "program": "python3", "args": fault},
     "fault-slow": {"protocol": "acp", "program": "python3", "args": [*fault, "--gate-start"]},

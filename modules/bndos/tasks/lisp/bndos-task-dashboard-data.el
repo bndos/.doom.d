@@ -46,7 +46,11 @@ owner can reconnect and get a fresh snapshot."
          (let (fields)
            (maphash (lambda (key item)
                       (push (intern (concat ":" key)) fields)
-                      (push (bndos-task-dashboard-data-plist item) fields))
+                      ;; Git's dirty flag distinguishes clean (false) from unknown (null).
+                      (push (if (and (equal key "dirty") (eq item :false))
+                                :false
+                              (bndos-task-dashboard-data-plist item))
+                            fields))
                     value)
            (nreverse fields)))
         ((vectorp value) (mapcar #'bndos-task-dashboard-data-plist value))

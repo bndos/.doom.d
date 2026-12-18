@@ -24,6 +24,136 @@
     (should-not problem)
     (should (equal (plist-get project :repo) (directory-file-name repo)))))
 
+(ert-deftest bndos-scindo-permission-limits-and-transcript ()
+  (skip-unless (member "permission_ceilings"
+                       (plist-get (bndos-task-api-request "GET" "/v1/version") :features)))
+  (bndos-test-with-repo repo
+    (let ((agent-shell-session-restore-verbosity 'full)
+          dashboard shell)
+      (cl-labels
+          ((choose-limit (scope level)
+             (let ((answers (list scope level)))
+               (cl-letf (((symbol-function 'bndos-task--current-repo) (lambda () repo))
+                         ((symbol-function 'completing-read) (lambda (&rest _) (pop answers))))
+                 (call-interactively #'bndos/scindo-permission-limit))
+               (should-not answers)))
+           (has-text (buffer text)
+             (bndos-proc-wait
+              (lambda ()
+                (with-current-buffer buffer
+                  (string-search text (buffer-string)))) 12))
+           (wait-for-turn (path)
+             (pcase-let ((`(,session ,problem)
+                          (bndos-test-await
+                           (lambda (callback)
+                             (bndos-task-api-request "GET" (concat path "?wait=done&timeout=8")
+                                                     nil :callback callback)))))
+               (should-not problem)
+               session)))
+        (unwind-protect
+            (save-window-excursion
+              (bndos-test-scindo-register repo)
+              (setq dashboard (bndos-task--open-dashboard repo))
+              (should (bndos-proc-wait
+                       (lambda ()
+                         (with-current-buffer dashboard
+                           (equal (cdr (gethash repo bndos-task--permission-limits)) "guarded"))) 12))
+              (with-current-buffer dashboard
+                (should-not (string-search "Guarded limit" (buffer-string))))
+              (choose-limit "global" "full")
+              (should (has-text dashboard "Full limit"))
+              (let* ((task (bndos-test-await
+                            (lambda (callback)
+                              (bndos-task-start repo "permissions" "main" :agent "permission"
+                                                 :config (json-parse-string "{\"permissions\":\"full\"}")
+                                                 :prompt "permission" :callback callback))))
+                     (session-id (plist-get task :session_id))
+                     (path (concat "/v1/sessions/" session-id)))
+                (should session-id)
+                (should (member "full access: actions run without asking" (plist-get task :warnings)))
+                (wait-for-turn path)
+                (choose-limit "project" "ask")
+                (should (equal (plist-get (bndos-task-api-permission-settings repo) :global_max_permissions)
+                               "full"))
+                (should (has-text dashboard "Ask limit"))
+                (should (has-text dashboard "Full access limited"))
+                (let* ((snapshot (bndos-task-api-request "GET" (bndos-task--dashboard-path "/v1/dashboard" repo)
+                                                          nil :native t))
+                       (task-row (gethash (plist-get task :id) (gethash "tasks" snapshot)))
+                       (session-row (gethash session-id (gethash "sessions" snapshot))))
+                  (dolist (row (list task-row session-row))
+                    (should (equal (gethash "permission_level" row) "full"))
+                    (should (equal (gethash "permission_ceiling" row) "ask"))))
+                (let ((clamped (bndos-task-api-request "POST" "/v1/sessions"
+                                                        (list :cwd repo :harness "permission" :permissions "full"))))
+                  (should (equal (plist-get clamped :permission_level) "ask"))
+                  (should (seq-some (lambda (warning) (string-prefix-p "owner limit: ask" warning))
+                                    (plist-get clamped :warnings))))
+                (let ((configured (bndos-task-api-request "PUT" (concat path "/config")
+                                                           '(:permissions "full"))))
+                  (should (seq-some (lambda (warning) (string-prefix-p "owner limit: ask" warning))
+                                    (plist-get configured :warnings))))
+                (bndos-task-api-request "POST" (concat path "/prompts")
+                                         '(:text "inspect-model" :config (:mode "agent")))
+                (should (equal (plist-get (wait-for-turn path) :permission_level) "ask"))
+                (let ((events (bndos-task-api-request "GET" (concat path "/transcript") nil :native 'ndjson)))
+                  (should (seq-some (lambda (event)
+                                      (equal (bndos-task-agent-permission-line event)
+                                             "Approved automatically: Edit fixture"))
+                                    events))
+                  (dolist (kind '("permission_level_set" "permission_warning"))
+                    (should (seq-some (lambda (event)
+                                        (and (equal (plist-get event :type) kind)
+                                             (bndos-task-agent-permission-line event)))
+                                      events))))
+                (setq shell (bndos-task-agent-attach session-id (plist-get task :worktree)))
+                (should (has-text shell "Approved automatically: Edit fixture"))
+                (should (has-text shell "owner limit: ask"))
+                (with-temp-buffer
+                  (insert-file-contents (buffer-local-value 'agent-shell--transcript-file shell))
+                  (should (string-search "Approved automatically: Edit fixture" (buffer-string)))
+                  (should (string-search "owner limit: ask" (buffer-string)))))
+              (choose-limit "project" "inherit")
+              (should (has-text dashboard "Full limit")))
+          (bndos-task-watch-mode -1)
+          (dolist (buffer (list dashboard shell))
+            (when (buffer-live-p buffer) (kill-buffer buffer)))
+          (bndos-task-api-set-permission-limit (directory-file-name repo) nil)
+          (bndos-task-api-set-permission-limit nil nil))))))
+
+(ert-deftest bndos-scindo-dashboard-shows-streaming-latest ()
+  (bndos-test-with-repo repo
+    (bndos-test-scindo-register repo)
+    (let* ((session (bndos-task-api-request "POST" "/v1/sessions"
+                                           (list :cwd repo :harness "fault" :title "Streaming checks")))
+           (id (plist-get session :id))
+           (base (concat "/v1/sessions/" id))
+           dashboard)
+      (unwind-protect
+          (save-window-excursion
+            (setq dashboard (bndos-task--open-dashboard repo))
+            (bndos-task-api-request "POST" (concat base "/prompts") '(:text "stress-stream 32"))
+            (should
+             (bndos-proc-wait
+              (lambda ()
+                (with-current-buffer dashboard
+                  (when-let* ((text (bndos-task-activity-text id))
+                              ((string-search "Update " text))
+                              (row (bndos-task--heading-position id 'bndos-task-session-id)))
+                    (save-excursion
+                      (goto-char row)
+                      (when-let* ((slot (text-property-search-forward 'bndos-task-latest)))
+                        (string-search "Update " (get-text-property (prop-match-beginning slot) 'display)))))))
+              15))
+            (bndos-task-api-request "POST" (concat base "/lifecycle") '(:action "stop" :force t))
+            (should (bndos-proc-wait
+                     (lambda ()
+                       (with-current-buffer dashboard
+                         (and (string-search "Stopped" (buffer-string))
+                              (not (bndos-task-activity-text id))))) 12)))
+        (bndos-task-watch-mode -1)
+        (when (buffer-live-p dashboard) (kill-buffer dashboard))))))
+
 (ert-deftest bndos-scindo-synchronous-actions-time-out-on-a-stalled-manager ()
   ;; The kernel accepts connections, but this server sends no HTTP response.
   (let* ((server (make-network-process :name "scindo-stalled-fixture"
@@ -73,7 +203,7 @@
         (should-not (bndos-task-api-outdated-p))
         (should (= changes 2))
         (bndos-task-dashboard-accept-view nil)
-        (should-not (string-search bndos-task-api-outdated-message header-line-format))
+        (should (string-search "Task / session" header-line-format))
         (bndos-task-api-check-version)
         (should (bndos-task-api-outdated-p))
         (should (= changes 3))
