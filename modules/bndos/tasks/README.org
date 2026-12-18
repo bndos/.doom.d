@@ -3,7 +3,8 @@
 The dashboard, agent-shell, and diff-review use the Scindo session manager.
 A task has a Git worktree and can have a managed session. Clients connected
 to the same manager can open the same session.
-Standalone sessions appear under *Sessions* on the dashboard.
+Standalone sessions appear after their project's tasks. Sessions outside a
+registered project appear under *Standalone sessions*.
 
 The dashboard takes its theme-inherited status faces, muted secondary text,
 working pulse, and compact key hints from ideas in
@@ -65,26 +66,29 @@ its own buffer or =P= to filter the grouped view to that project. In a
 project buffer, =P= opens the grouped dashboard. Each buffer remembers its
 cursor, folds, and view settings independently. Press =TAB= to expand task
 details or a project's /N earlier/ history. Projects with zero active rows
-start folded with counts. Press =F= to hide or show the history sections,
-=S= to reverse the branch order within stacks, and =g r= to refresh the
-current view. Scindo also streams live updates to each view.
+appear in the /Quiet/ line in the grouped view. Press =RET= on a name
+there to show or hide that project's history. Press =F= to hide or show
+the history sections, =S= to reverse the branch order within stacks, and
+=g r= to refresh the current view. Scindo streams live updates to each view.
 
 Pending questions and permissions appear at the top under /Needs you/.
 Click an answer or use =C-c C-f= and =C-c C-k= to move between controls, then
-press =RET= to activate one. Standalone sessions appear under their project
-when their working directory matches a registered checkout.
+press =RET= to activate one.
 
 On a task row, =RET= opens the review and =o= switches to its worktree.
 =v= opens agent-shell, =c= opens the session canvas, and =!= answers the
-selected session's harness permission in either dashboard.
+selected session's harness permission in either dashboard. The /Latest/
+column shows live output, a pending request, or a failure reason.
+
 Run =M-x bndos/scindo-permission-limit= to set the daemon's global limit or
 override it for the current project. Choose =inherit= to remove a project
 override, or =default= to restore the global default of =guarded=. A project
 header shows its effective limit when it differs from =guarded=. Press
 =g r= after changing a limit through the daemon CLI. The dashboard shows
-=Full access= for a session running at that level, and names the next
-turn's limit when it is lower. Agent-shell records permission warnings
-and automatic approvals in the transcript.
+=Full access= for a session running at that level. When the next turn has
+a lower limit, the row shows =limited= with the details in its tooltip.
+Agent-shell records permission warnings and automatic approvals in the
+transcript.
 
 If the agent-shell connection closes, press =v= again to attach to the
 same session. Emacs carries over unsent input.
