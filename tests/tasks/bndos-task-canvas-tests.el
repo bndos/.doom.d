@@ -233,9 +233,12 @@
                (bndos-task--heading-position id 'bndos-task-session-id)))
            (press-answer ()
              (with-current-buffer canvas
+               ;; Locate the control after any pending redraw moves its text.
+               (agent-ui--flush-before-press)
                (goto-char (point-min))
                (should (search-forward "⏵ Answer" nil t))
                (backward-char)
+               (should (get-text-property (point) 'agent-ui-action))
                (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) nil)))
                  (agent-ui-button-press)))))
         (unwind-protect
