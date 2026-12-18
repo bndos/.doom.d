@@ -5,6 +5,11 @@ A task has a Git worktree and can have a managed session. Clients connected
 to the same manager can open the same session.
 Standalone sessions appear under *Sessions* on the dashboard.
 
+The dashboard takes its theme-inherited status faces, muted secondary text,
+working pulse, and compact key hints from ideas in
+[[https://github.com/smyrgeorge/agent-ui][agent-ui]] by Smyrgeorge (GPL-3.0).
+The footer shows the keys that apply to the current row.
+
 * Setup
 
 Run =M-x bndos/scindo-install= to install the Scindo session manager from this
@@ -64,7 +69,7 @@ start folded with counts. Press =F= to hide or show the history sections,
 =S= to reverse the branch order within stacks, and =g r= to refresh the
 current view. Scindo also streams live updates to each view.
 
-Pending questions and permissions appear at the top under /Needs your attention/.
+Pending questions and permissions appear at the top under /Needs you/.
 Click an answer or use =C-c C-f= and =C-c C-k= to move between controls, then
 press =RET= to activate one. Standalone sessions appear under their project
 when their working directory matches a registered checkout.
