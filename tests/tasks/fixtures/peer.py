@@ -13,6 +13,8 @@ binary = sys.argv[2] if len(sys.argv) > 2 else None
 model = "fixture-default"
 conversation = uuid4().hex
 models = [model, "fixture-live", "fixture-once", "fixture-deferred"]
+permission_modes = ["workspace-write", "agent", "agent-full-access"]
+mode = permission_modes[0]
 
 
 def send(**fields):
@@ -57,7 +59,7 @@ def show_canvas():
 
 
 def acp(request, method, params):
-    global conversation, model
+    global conversation, model, mode
     if method == "initialize":
         reply(request, protocolVersion=1, agentCapabilities={
             "loadSession": True, "mcpCapabilities": {"http": True},
@@ -65,10 +67,16 @@ def acp(request, method, params):
         })
     elif method in ("session/new", "session/load"):
         conversation = params.get("sessionId", conversation)
+        catalogue = {}
+        if binary == "--permission-modes":
+            catalogue["modes"] = {
+                "currentModeId": mode,
+                "availableModes": [{"id": name, "name": name} for name in permission_modes],
+            }
         reply(request, sessionId=conversation, models={
             "currentModelId": model,
             "availableModels": [{"modelId": name, "name": name} for name in models],
-        })
+        }, **catalogue)
     elif method == "session/list":
         cwd = params["cwd"]
         native_id = hashlib.sha256(cwd.encode()).hexdigest()[:16]
@@ -77,6 +85,9 @@ def acp(request, method, params):
         ])
     elif method == "session/set_model":
         model = params["modelId"]
+        reply(request)
+    elif method == "session/set_mode":
+        mode = params["modeId"]
         reply(request)
     elif method == "session/prompt":
         text = "\n".join(item["text"] for item in params["prompt"] if item["type"] == "text")
